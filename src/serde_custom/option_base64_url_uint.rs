@@ -4,7 +4,7 @@
 use std::fmt;
 
 use data_encoding::BASE64URL_NOPAD;
-use num::BigUint;
+use num_bigint::BigUint;
 use serde::de;
 use serde::{Deserializer, Serializer};
 
@@ -33,7 +33,7 @@ where
     impl<'de> de::Visitor<'de> for BigUintVisitor {
         type Value = Option<BigUint>;
 
-        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("a Base64urlUInt string")
         }
 
@@ -55,7 +55,9 @@ where
         where
             E: de::Error,
         {
-            let bytes = BASE64URL_NOPAD.decode(value.as_bytes()).map_err(E::custom)?;
+            let bytes = BASE64URL_NOPAD
+                .decode(value.as_bytes())
+                .map_err(E::custom)?;
             Ok(Some(BigUint::from_bytes_be(&bytes)))
         }
     }
@@ -65,9 +67,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use num::cast::FromPrimitive;
-    use num::BigUint;
-    use serde_json;
+    use num_bigint::BigUint;
+    use num_traits::cast::FromPrimitive;
+    use serde::{Deserialize, Serialize};
+
     use serde_test::{assert_tokens, Token};
 
     #[derive(Serialize, Deserialize, Eq, PartialEq, Debug)]

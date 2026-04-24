@@ -4,7 +4,7 @@
 //! [![Documentation](https://docs.rs/biscuit/badge.svg)](https://docs.rs/biscuit)
 //! [![dependency status](https://deps.rs/repo/github/lawliet89/biscuit/status.svg)](https://deps.rs/repo/github/lawliet89/biscuit)
 //!
-//! - Documentation:  [stable](https://docs.rs/biscuit/) | [master branch](https://lawliet89.github.io/biscuit)
+//! - Documentation:  [stable](https://docs.rs/biscuit/)
 //! - Changelog: [Link](https://github.com/lawliet89/biscuit/blob/master/CHANGELOG.md)
 //!
 //! A library to work with Javascript Object Signing and Encryption(JOSE),
@@ -17,7 +17,7 @@
 //! Add the following to Cargo.toml:
 //!
 //! ```toml
-//! biscuit = "0.1.0"
+//! biscuit = "0.8.0"
 //! ```
 //!
 //! To use the latest `master` branch, for example:
@@ -49,16 +49,19 @@
 //! - [JWK Thumbprint](https://tools.ietf.org/html/rfc7638)
 
 #![allow(
-    legacy_directory_ownership,
     missing_copy_implementations,
     missing_debug_implementations,
     unknown_lints
 )]
+#![allow(
+    clippy::try_err,
+    clippy::needless_doctest_main,
+    clippy::upper_case_acronyms
+)]
 #![deny(
-    const_err,
+    arithmetic_overflow,
+    bad_style,
     dead_code,
-    deprecated,
-    exceeding_bitshifts,
     improper_ctypes,
     missing_docs,
     mutable_transmutes,
@@ -68,9 +71,7 @@
     non_upper_case_globals,
     overflowing_literals,
     path_statements,
-    plugin_as_library,
-    private_no_mangle_fns,
-    private_no_mangle_statics,
+    patterns_in_fns_without_body,
     stable_features,
     trivial_casts,
     trivial_numeric_casts,
@@ -83,36 +84,26 @@
     unused_comparisons,
     unused_extern_crates,
     unused_features,
-    unused_imports,
     unused_import_braces,
-    unused_qualifications,
+    unused_imports,
     unused_must_use,
     unused_mut,
     unused_parens,
+    unused_qualifications,
     unused_results,
     unused_unsafe,
     unused_variables,
     variant_size_differences,
-    warnings,
     while_true
 )]
 #![doc(test(attr(allow(unused_variables), deny(warnings))))]
-
-extern crate chrono;
-extern crate data_encoding;
-#[macro_use]
-extern crate lazy_static;
-extern crate num;
-extern crate ring;
-extern crate serde;
-#[macro_use]
-extern crate serde_derive;
-extern crate serde_json;
-extern crate untrusted;
-extern crate url;
-
-#[cfg(test)]
-extern crate serde_test;
+#![cfg_attr(feature = "strict", deny(warnings))]
+// See regression in nightly: https://github.com/rust-lang/rust/issues/70814
+#![cfg_attr(feature = "strict", allow(unused_braces))]
+// FIXME
+#![cfg_attr(feature = "strict", allow(deprecated))]
+// FIXME
+#![cfg_attr(feature = "strict", allow(clippy::large_enum_variant))]
 
 use std::borrow::Borrow;
 use std::fmt::{self, Debug, Display};
@@ -125,10 +116,8 @@ use data_encoding::BASE64URL_NOPAD;
 use serde::de::{self, DeserializeOwned};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub use url::{ParseError, Url};
-
 mod helpers;
-pub use helpers::*;
+pub use crate::helpers::*;
 
 #[cfg(test)]
 #[macro_use]
@@ -146,7 +135,9 @@ pub mod jwe;
 pub mod jwk;
 pub mod jws;
 
-use errors::{Error, ValidationError};
+pub mod digest;
+
+use crate::errors::{Error, ValidationError};
 
 /// A convenience type alias of the common "JWT" which is a secured/unsecured compact JWS.
 /// Type `T` is the type of the private claims, and type `H` is the type of private header fields
@@ -155,14 +146,10 @@ use errors::{Error, ValidationError};
 /// ## Encoding and decoding with HS256
 ///
 /// ```
-/// extern crate biscuit;
-/// #[macro_use]
-/// extern crate serde_derive;
-///
-/// use std::str::FromStr;
 /// use biscuit::*;
 /// use biscuit::jws::*;
 /// use biscuit::jwa::*;
+/// use serde::{Serialize, Deserialize};
 ///
 /// # fn main() {
 ///
@@ -176,19 +163,16 @@ use errors::{Error, ValidationError};
 /// let signing_secret = Secret::Bytes("secret".to_string().into_bytes());
 ///
 /// let expected_token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.\
-///                         eyJpc3MiOiJodHRwczovL3d3dy5hY21lLmNv\
-///                         bS8iLCJzdWIiOiJKb2huIERvZSIsImF1ZCI6I\
-///                         mh0dHM6Ly9hY21lLWN1c3RvbWVyLmNvbS8iLC\
-///                         JuYmYiOjEyMzQsImNvbXBhbnkiOiJBQ01FIiwi\
-///                         ZGVwYXJ0bWVudCI6IlRvaWxldCBDbG\
-///                         VhbmluZyJ9.dnx1OmRZSFxjCD1ivy4lveTT-sxay5Fq6vY6jnJvqeI";
+///        eyJpc3MiOiJodHRwczovL3d3dy5hY21lLmNvbS8iLCJzdWIiOiJKb2huIERvZSIsImF1ZCI6Imh0dHBzOi8vYWNtZ\
+///        S1jdXN0b21lci5jb20vIiwibmJmIjoxMjM0LCJjb21wYW55IjoiQUNNRSIsImRlcGFydG1lbnQiOiJUb2lsZXQgQ2\
+///        xlYW5pbmcifQ.VFCl2un1Kc17odzOe2Ehf4DVrWddu3U4Ux3GFpOZHtc";
 ///
 /// let expected_claims = ClaimsSet::<PrivateClaims> {
 ///     registered: RegisteredClaims {
-///         issuer: Some(FromStr::from_str("https://www.acme.com").unwrap()),
-///         subject: Some(FromStr::from_str("John Doe").unwrap()),
+///         issuer: Some("https://www.acme.com/".to_string()),
+///         subject: Some("John Doe".to_string()),
 ///         audience:
-///             Some(SingleOrMultiple::Single(FromStr::from_str("htts://acme-customer.com").unwrap())),
+///             Some(SingleOrMultiple::Single("https://acme-customer.com/".to_string())),
 ///         not_before: Some(1234.into()),
 ///         ..Default::default()
 ///     },
@@ -235,11 +219,6 @@ pub type JWT<T, H> = jws::Compact<ClaimsSet<T>, H>;
 /// ## Sign with HS256, then encrypt with A256GCMKW and A256GCM
 ///
 /// ```rust
-/// extern crate biscuit;
-/// extern crate num;
-/// #[macro_use]
-/// extern crate serde_derive;
-///
 /// use std::str::FromStr;
 /// use biscuit::{ClaimsSet, RegisteredClaims, Empty, SingleOrMultiple, JWT, JWE};
 /// use biscuit::jwk::JWK;
@@ -247,6 +226,7 @@ pub type JWT<T, H> = jws::Compact<ClaimsSet<T>, H>;
 /// use biscuit::jwe;
 /// use biscuit::jwa::{EncryptionOptions, SignatureAlgorithm, KeyManagementAlgorithm,
 ///                    ContentEncryptionAlgorithm};
+/// use serde::{Serialize, Deserialize};
 ///
 /// // Define our own private claims
 /// #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
@@ -289,12 +269,12 @@ pub type JWT<T, H> = jws::Compact<ClaimsSet<T>, H>;
 /// // Encrypt the token
 ///
 /// // You would usually have your own AES key for this, but we will use a zeroed key as an example
-/// let key: JWK<Empty> = JWK::new_octect_key(&vec![0; 256 / 8], Default::default());
+/// let key: JWK<Empty> = JWK::new_octet_key(&vec![0; 256 / 8], Default::default());
 ///
 /// // We need to create an `EncryptionOptions` with a nonce for AES GCM encryption.
 /// // You must take care NOT to reuse the nonce. You can simply treat the nonce as a 96 bit
 /// // counter that is incremented after every use
-/// let mut nonce_counter = num::BigUint::from_bytes_le(&vec![0; 96 / 8]);
+/// let mut nonce_counter = num_bigint::BigUint::from_bytes_le(&vec![0; 96 / 8]);
 /// // Make sure it's no more than 96 bits!
 /// assert!(nonce_counter.bits() <= 96);
 /// let mut nonce_bytes = nonce_counter.to_bytes_le();
@@ -322,7 +302,7 @@ pub type JWT<T, H> = jws::Compact<ClaimsSet<T>, H>;
 /// // Now, send `token` to your clients
 ///
 /// // ... some time later, we get token back!
-/// let token: JWE<PrivateClaims, ::Empty, ::Empty> = JWE::new_encrypted(&token);
+/// let token: JWE<PrivateClaims, Empty, Empty> = JWE::new_encrypted(&token);
 ///
 /// // Decrypt
 /// let decrypted_jwe = token
@@ -347,8 +327,6 @@ pub type JWE<T, H, I> = jwe::Compact<JWT<T, H>, I>;
 ///
 /// # Examples
 /// ```
-/// extern crate biscuit;
-///
 /// use std::str::FromStr;
 /// use biscuit::*;
 /// use biscuit::jws::*;
@@ -529,7 +507,7 @@ impl Compact {
     }
 
     /// Push a `CompactPart` to the end
-    pub fn push(&mut self, part: &CompactPart) -> Result<(), Error> {
+    pub fn push(&mut self, part: &dyn CompactPart) -> Result<(), Error> {
         let base64 = part.to_base64()?;
         self.parts.push(base64);
         Ok(())
@@ -548,32 +526,39 @@ impl Compact {
     /// Encodes the various parts into Base64 URL encoding and then concatenates them with period '.'
     /// This corresponds to the various `Compact` representation in JWE and JWS, for example
     pub fn encode(&self) -> String {
-        let strings: Vec<&str> = self.parts.iter().map(|s| s.deref()).collect();
+        let strings: Vec<&str> = self.parts.iter().map(Deref::deref).collect();
         strings.join(".")
     }
 
     /// Convenience function to split an encoded compact representation into a list of `Base64Url`.
     pub fn decode(encoded: &str) -> Self {
         // Never fails
-        let parts = encoded.split('.').map(|s| FromStr::from_str(s).unwrap()).collect();
-        Self { parts: parts }
+        let parts = encoded
+            .split('.')
+            .map(|s| FromStr::from_str(s).unwrap())
+            .collect();
+        Self { parts }
     }
 
     /// Convenience function to retrieve a part at a certain index and decode into the type desired
     pub fn part<T: CompactPart>(&self, index: usize) -> Result<T, Error> {
-        let part = self.parts.get(index).ok_or_else(|| "Out of bounds".to_string())?;
+        let part = self
+            .parts
+            .get(index)
+            .ok_or_else(|| "Out of bounds".to_string())?;
         CompactPart::from_base64(part)
-    }
-
-    /// Alias of `encode`
-    pub fn to_string(&self) -> String {
-        self.encode()
     }
 }
 
 impl Default for Compact {
     fn default() -> Self {
         Compact::new()
+    }
+}
+
+impl Display for Compact {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}", self.encode())
     }
 }
 
@@ -596,7 +581,7 @@ impl<'de> Deserialize<'de> for Compact {
         impl<'de> de::Visitor<'de> for CompactVisitor {
             type Value = Compact;
 
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a string containing a compact JOSE representation")
             }
 
@@ -617,12 +602,8 @@ impl<'de> Deserialize<'de> for Compact {
 ///
 /// # Examples
 /// ```
-/// extern crate biscuit;
-/// #[macro_use]
-/// extern crate serde_derive;
-/// extern crate serde_json;
-///
 /// use biscuit::SingleOrMultiple;
+/// use serde::{Serialize, Deserialize};
 ///
 /// #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
 /// struct SingleOrMultipleStrings {
@@ -670,137 +651,24 @@ where
     T: Clone + Debug + Eq + PartialEq + Serialize + DeserializeOwned + Send + Sync,
 {
     /// Checks whether this enum, regardless of single or multiple value contains `value`.
-    pub fn contains<Q: ?Sized>(&self, value: &Q) -> bool
+    pub fn contains<Q>(&self, value: &Q) -> bool
     where
         T: Borrow<Q>,
-        Q: PartialEq,
+        Q: ?Sized + PartialEq,
     {
         match *self {
             SingleOrMultiple::Single(ref single) => single.borrow() == value,
-            SingleOrMultiple::Multiple(ref vector) => vector.iter().map(Borrow::borrow).any(|v| v == value),
+            SingleOrMultiple::Multiple(ref vector) => {
+                vector.iter().map(Borrow::borrow).any(|v| v == value)
+            }
         }
     }
 
     /// Yields an iterator for the single value or the list
-    pub fn iter<'a>(&'a self) -> Box<Iterator<Item = &'a T> + 'a> {
+    pub fn iter<'a>(&'a self) -> Box<dyn Iterator<Item = &'a T> + 'a> {
         match *self {
             SingleOrMultiple::Single(ref single) => Box::new(iter::once(single)),
             SingleOrMultiple::Multiple(ref vector) => Box::new(vector.iter()),
-        }
-    }
-}
-/// Represents a choice between a URI or an arbitrary string. Both variants will serialize to a string.
-/// According to [RFC 7519](https://tools.ietf.org/html/rfc7519), any string containing the ":" character
-/// will be deserialized as a URL. Any invalid URLs will be treated as a deserialization failure.
-/// The URL is parsed according to the [URL Standard](https://url.spec.whatwg.org/) which supersedes
-/// [RFC 3986](https://tools.ietf.org/html/rfc3986) as required in
-/// the [JWT RFC](https://tools.ietf.org/html/rfc7519).
-///
-/// # Examples
-/// ```
-/// extern crate biscuit;
-/// #[macro_use]
-/// extern crate serde_derive;
-/// extern crate serde_json;
-///
-/// use std::str::FromStr;
-/// use biscuit::{SingleOrMultiple, StringOrUri};
-///
-/// #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
-/// struct SingleOrMultipleStringOrUris {
-///     values: SingleOrMultiple<StringOrUri>,
-/// }
-///
-/// # fn main() {
-/// let multiple = SingleOrMultipleStringOrUris {
-///     values: SingleOrMultiple::Multiple(vec![FromStr::from_str("foo").unwrap(),
-///                                             FromStr::from_str("https://www.bar.com/").unwrap(),
-///                                             FromStr::from_str("http://baz/").unwrap()]),
-/// };
-///
-/// let expected_json = r#"{"values":["foo","https://www.bar.com/","http://baz/"]}"#;
-///
-/// let serialized = serde_json::to_string(&multiple).unwrap();
-/// assert_eq!(expected_json, serialized);
-///
-/// let deserialized: SingleOrMultipleStringOrUris = serde_json::from_str(&serialized).unwrap();
-/// assert_eq!(deserialized, multiple);
-/// # }
-/// ```
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-#[allow(variant_size_differences)] // FIXME
-pub enum StringOrUri {
-    /// A generic string
-    String(String),
-    /// A parsed URI
-    Uri(Url),
-}
-
-impl AsRef<str> for StringOrUri {
-    fn as_ref(&self) -> &str {
-        match *self {
-            StringOrUri::String(ref string) => string.as_ref(),
-            StringOrUri::Uri(ref uri) => uri.as_ref(),
-        }
-    }
-}
-
-impl FromStr for StringOrUri {
-    type Err = Error;
-
-    /// Parses a `&str` into a `StringOrUri`.
-    /// According to [RFC 7519](https://tools.ietf.org/html/rfc7519), any string containing the ":" character
-    /// will be treated as a URL. Any invalid URLs will be treated as failure.
-    fn from_str(input: &str) -> Result<Self, Self::Err> {
-        if input.contains(':') {
-            let uri = Url::from_str(input)?;
-            Ok(StringOrUri::Uri(uri))
-        } else {
-            Ok(StringOrUri::String(input.to_string()))
-        }
-    }
-}
-
-impl Serialize for StringOrUri {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(self.as_ref())
-    }
-}
-
-impl<'de> Deserialize<'de> for StringOrUri {
-    fn deserialize<D>(deserializer: D) -> Result<StringOrUri, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct StringOrUriVisitor {}
-
-        impl<'de> de::Visitor<'de> for StringOrUriVisitor {
-            type Value = StringOrUri;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("an arbitrary string or URI")
-            }
-
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-            where
-                E: de::Error,
-            {
-                StringOrUri::from_str(value).map_err(E::custom)
-            }
-        }
-
-        deserializer.deserialize_str(StringOrUriVisitor {})
-    }
-}
-
-impl Display for StringOrUri {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match *self {
-            StringOrUri::String(ref string) => write!(f, "{}", string),
-            StringOrUri::Uri(ref uri) => write!(f, "{}", uri),
         }
     }
 }
@@ -822,15 +690,19 @@ impl From<DateTime<Utc>> for Timestamp {
     }
 }
 
-impl Into<DateTime<Utc>> for Timestamp {
-    fn into(self) -> DateTime<Utc> {
-        self.0
+impl From<Timestamp> for DateTime<Utc> {
+    fn from(ts: Timestamp) -> Self {
+        ts.0
     }
 }
 
 impl From<i64> for Timestamp {
     fn from(timestamp: i64) -> Self {
-        DateTime::<Utc>::from_utc(NaiveDateTime::from_timestamp(timestamp, 0), Utc).into()
+        DateTime::from_naive_utc_and_offset(
+            NaiveDateTime::from_timestamp_opt(timestamp, 0).unwrap(),
+            Utc,
+        )
+        .into()
     }
 }
 
@@ -849,8 +721,8 @@ impl<'de> Deserialize<'de> for Timestamp {
         D: Deserializer<'de>,
     {
         let timestamp = i64::deserialize(deserializer)?;
-        Ok(Timestamp(DateTime::<Utc>::from_utc(
-            NaiveDateTime::from_timestamp(timestamp, 0),
+        Ok(Timestamp(DateTime::from_naive_utc_and_offset(
+            NaiveDateTime::from_timestamp_opt(timestamp, 0).unwrap(),
             Utc,
         )))
     }
@@ -861,15 +733,15 @@ impl<'de> Deserialize<'de> for Timestamp {
 pub struct RegisteredClaims {
     /// Token issuer. Serialized to `iss`.
     #[serde(rename = "iss", skip_serializing_if = "Option::is_none")]
-    pub issuer: Option<StringOrUri>,
+    pub issuer: Option<String>,
 
     /// Subject where the JWT is referring to. Serialized to `sub`
     #[serde(rename = "sub", skip_serializing_if = "Option::is_none")]
-    pub subject: Option<StringOrUri>,
+    pub subject: Option<String>,
 
     /// Audience intended for the JWT. Serialized to `aud`
     #[serde(rename = "aud", skip_serializing_if = "Option::is_none")]
-    pub audience: Option<SingleOrMultiple<StringOrUri>>,
+    pub audience: Option<SingleOrMultiple<String>>,
 
     /// Expiration time in seconds since Unix Epoch. Serialized to `exp`
     #[serde(rename = "exp", skip_serializing_if = "Option::is_none")]
@@ -913,7 +785,7 @@ pub struct ClaimPresenceOptions {
 impl ClaimPresenceOptions {
     /// Returns a ClaimPresenceOptions where every claim is required as per [RFC7523](https://tools.ietf.org/html/rfc7523#section-3)
     pub fn strict() -> Self {
-        use Presence::*;
+        use crate::Presence::*;
         ClaimPresenceOptions {
             issued_at: Required,
             not_before: Required,
@@ -958,11 +830,11 @@ pub struct ValidationOptions {
 
     /// Validation options for `iss` or `Issuer` claim if present
     /// Parameter must match the issuer in the token exactly.
-    pub issuer: Validation<StringOrUri>,
+    pub issuer: Validation<String>,
 
     /// Validation options for `aud` or `Audience` claim if present
     /// Token must include an audience with the value of the parameter
-    pub audience: Validation<StringOrUri>,
+    pub audience: Validation<String>,
 }
 
 impl Default for ValidationOptions {
@@ -982,8 +854,11 @@ impl Default for ValidationOptions {
 
 impl RegisteredClaims {
     /// Validates that the token contains the claims defined as required
-    pub fn validate_claim_presence(&self, options: ClaimPresenceOptions) -> Result<(), ValidationError> {
-        use Presence::Required;
+    pub fn validate_claim_presence(
+        &self,
+        options: ClaimPresenceOptions,
+    ) -> Result<(), ValidationError> {
+        use crate::Presence::Required;
 
         let mut missing_claims: Vec<&str> = vec![];
 
@@ -1015,7 +890,7 @@ impl RegisteredClaims {
             missing_claims.push("jti");
         }
 
-        if missing_claims.len() == 0 {
+        if missing_claims.is_empty() {
             Ok(())
         } else {
             Err(ValidationError::MissingRequiredClaims(
@@ -1025,11 +900,14 @@ impl RegisteredClaims {
     }
 
     /// Validates that if the token has an `exp` claim, it has not passed.
-    pub fn validate_exp(&self, validation: Validation<TemporalOptions>) -> Result<(), ValidationError> {
+    pub fn validate_exp(
+        &self,
+        validation: Validation<TemporalOptions>,
+    ) -> Result<(), ValidationError> {
         match validation {
             Validation::Ignored => Ok(()),
             Validation::Validate(temporal_options) => {
-                let now = temporal_options.now.unwrap_or_else(|| Utc::now());
+                let now = temporal_options.now.unwrap_or_else(Utc::now);
 
                 match self.expiry {
                     Some(Timestamp(expiry)) if now - expiry > temporal_options.epsilon => {
@@ -1042,11 +920,14 @@ impl RegisteredClaims {
     }
 
     /// Validates that if the token has an `nbf` claim, it has passed.
-    pub fn validate_nbf(&self, validation: Validation<TemporalOptions>) -> Result<(), ValidationError> {
+    pub fn validate_nbf(
+        &self,
+        validation: Validation<TemporalOptions>,
+    ) -> Result<(), ValidationError> {
         match validation {
             Validation::Ignored => Ok(()),
             Validation::Validate(temporal_options) => {
-                let now = temporal_options.now.unwrap_or_else(|| Utc::now());
+                let now = temporal_options.now.unwrap_or_else(Utc::now);
 
                 match self.not_before {
                     Some(Timestamp(nbf)) if nbf - now > temporal_options.epsilon => {
@@ -1059,11 +940,14 @@ impl RegisteredClaims {
     }
 
     /// Validates that if the token has an `iat` claim, it is not in the future and not older than the Duration
-    pub fn validate_iat(&self, validation: Validation<(Duration, TemporalOptions)>) -> Result<(), ValidationError> {
+    pub fn validate_iat(
+        &self,
+        validation: Validation<(Duration, TemporalOptions)>,
+    ) -> Result<(), ValidationError> {
         match validation {
             Validation::Ignored => Ok(()),
             Validation::Validate((max_age, temporal_options)) => {
-                let now = temporal_options.now.unwrap_or_else(|| Utc::now());
+                let now = temporal_options.now.unwrap_or_else(Utc::now);
 
                 match self.issued_at {
                     Some(Timestamp(iat)) if iat - now > temporal_options.epsilon => {
@@ -1079,15 +963,19 @@ impl RegisteredClaims {
     }
 
     /// Validates that if the token has an `aud` claim, it contains an entry which matches the expected audience
-    pub fn validate_aud(&self, validation: Validation<StringOrUri>) -> Result<(), ValidationError> {
+    pub fn validate_aud(&self, validation: Validation<String>) -> Result<(), ValidationError> {
         match validation {
             Validation::Ignored => Ok(()),
             Validation::Validate(expected_aud) => match self.audience {
-                Some(SingleOrMultiple::Single(ref audience)) if audience != &expected_aud => {
-                    Err(ValidationError::InvalidAudience(self.audience.clone().unwrap()))
-                }
-                Some(SingleOrMultiple::Multiple(ref audiences)) if !audiences.contains(&expected_aud) => {
-                    Err(ValidationError::InvalidAudience(self.audience.clone().unwrap()))
+                Some(SingleOrMultiple::Single(ref audience)) if audience != &expected_aud => Err(
+                    ValidationError::InvalidAudience(self.audience.clone().unwrap()),
+                ),
+                Some(SingleOrMultiple::Multiple(ref audiences))
+                    if !audiences.contains(&expected_aud) =>
+                {
+                    Err(ValidationError::InvalidAudience(
+                        self.audience.clone().unwrap(),
+                    ))
                 }
                 _ => Ok(()),
             },
@@ -1095,7 +983,7 @@ impl RegisteredClaims {
     }
 
     /// Validates that if the token has an `iss` claim, it matches the expected issuer
-    pub fn validate_iss(&self, validation: Validation<StringOrUri>) -> Result<(), ValidationError> {
+    pub fn validate_iss(&self, validation: Validation<String>) -> Result<(), ValidationError> {
         match validation {
             Validation::Ignored => Ok(()),
             Validation::Validate(expected_issuer) => match self.issuer {
@@ -1130,20 +1018,15 @@ impl RegisteredClaims {
 
 /// A collection of claims, both [registered](https://tools.ietf.org/html/rfc7519#section-4.1) and your custom
 /// private claims.
-#[derive(Debug, Eq, PartialEq, Clone, Default)]
+#[derive(Debug, Eq, PartialEq, Clone, Default, Serialize, Deserialize)]
 pub struct ClaimsSet<T> {
     /// Registered claims defined by the RFC
+    #[serde(flatten)]
     pub registered: RegisteredClaims,
     /// Application specific claims
+    #[serde(flatten)]
     pub private: T,
 }
-
-impl_flatten_serde_generic!(
-    ClaimsSet<T>,
-    serde_custom::flatten::DuplicateKeysBehaviour::RaiseError,
-    registered,
-    private
-);
 
 impl<T> CompactJson for ClaimsSet<T> where T: Serialize + DeserializeOwned {}
 
@@ -1152,8 +1035,6 @@ mod tests {
     use std::str::{self, FromStr};
 
     use chrono::{Duration, TimeZone, Utc};
-    use serde_json;
-    use serde_test::{assert_ser_tokens_error, assert_tokens, Token};
 
     use super::*;
 
@@ -1172,82 +1053,8 @@ mod tests {
     }
 
     #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
-    struct StringOrUriTest {
-        string: StringOrUri,
-    }
-
-    #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
     struct SingleOrMultipleStrings {
         values: SingleOrMultiple<String>,
-    }
-
-    #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
-    struct SingleOrMultipleStringOrUris {
-        values: SingleOrMultiple<StringOrUri>,
-    }
-
-    #[test]
-    fn string_or_uri_arbitrary_serialization_round_trip() {
-        let test = StringOrUriTest {
-            string: not_err!(FromStr::from_str("Random")),
-        };
-        assert_matches!(test, StringOrUriTest{ string: StringOrUri::String(_) });
-
-        let expected_json = r#"{"string":"Random"}"#;
-        let serialized = not_err!(serde_json::to_string(&test));
-        assert_eq!(expected_json, serialized);
-
-        let deserialized: StringOrUriTest = not_err!(serde_json::from_str(&serialized));
-        assert_eq!(deserialized, test);
-
-        assert_tokens(
-            &test,
-            &[
-                Token::Struct {
-                    name: "StringOrUriTest",
-                    len: 1,
-                },
-                Token::Str("string"),
-                Token::Str("Random"),
-                Token::StructEnd,
-            ],
-        );
-    }
-
-    #[test]
-    fn string_or_uri_uri_serialization_round_trip() {
-        let test = StringOrUriTest {
-            string: not_err!(FromStr::from_str("https://www.example.com/")),
-        };
-        assert_matches!(test, StringOrUriTest{ string: StringOrUri::Uri(_) });
-
-        let expected_json = r#"{"string":"https://www.example.com/"}"#;
-        let serialized = not_err!(serde_json::to_string(&test));
-        assert_eq!(expected_json, serialized);
-
-        let deserialized: StringOrUriTest = not_err!(serde_json::from_str(&serialized));
-        assert_eq!(deserialized, test);
-
-        assert_tokens(
-            &test,
-            &[
-                Token::Struct {
-                    name: "StringOrUriTest",
-                    len: 1,
-                },
-                Token::Str("string"),
-                Token::Str("https://www.example.com/"),
-                Token::StructEnd,
-            ],
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "UriParseError")]
-    fn string_or_uri_will_fail_invalid_uris_containing_colons() {
-        let _ = StringOrUriTest {
-            string: FromStr::from_str("Invalid URI: yes!").unwrap(),
-        };
     }
 
     #[test]
@@ -1269,7 +1076,11 @@ mod tests {
     #[test]
     fn multiple_strings_serialization_round_trip() {
         let test = SingleOrMultipleStrings {
-            values: SingleOrMultiple::Multiple(vec!["foo".to_string(), "bar".to_string(), "baz".to_string()]),
+            values: SingleOrMultiple::Multiple(vec![
+                "foo".to_string(),
+                "bar".to_string(),
+                "baz".to_string(),
+            ]),
         };
         let expected_json = r#"{"values":["foo","bar","baz"]}"#;
 
@@ -1286,7 +1097,7 @@ mod tests {
 
     #[test]
     fn single_string_or_uri_string_serialization_round_trip() {
-        let test = SingleOrMultipleStringOrUris {
+        let test = SingleOrMultipleStrings {
             values: SingleOrMultiple::Single(not_err!(FromStr::from_str("foobar"))),
         };
         let expected_json = r#"{"values":"foobar"}"#;
@@ -1294,43 +1105,33 @@ mod tests {
         let serialized = not_err!(serde_json::to_string(&test));
         assert_eq!(expected_json, serialized);
 
-        let deserialized: SingleOrMultipleStringOrUris = not_err!(serde_json::from_str(&serialized));
+        let deserialized: SingleOrMultipleStrings = not_err!(serde_json::from_str(&serialized));
         assert_eq!(deserialized, test);
-        assert!(deserialized.values.contains(&FromStr::from_str("foobar").unwrap()));
-        assert!(
-            !deserialized
-                .values
-                .contains(&FromStr::from_str("does not exist").unwrap())
-        );
+        assert!(deserialized.values.contains("foobar"));
+        assert!(!deserialized.values.contains("does not exist"));
     }
 
     #[test]
     fn single_string_or_uri_uri_serialization_round_trip() {
-        let test = SingleOrMultipleStringOrUris {
-            values: SingleOrMultiple::Single(not_err!(FromStr::from_str("https://www.examples.com/"))),
+        let test = SingleOrMultipleStrings {
+            values: SingleOrMultiple::Single(not_err!(FromStr::from_str(
+                "https://www.examples.com/"
+            ))),
         };
         let expected_json = r#"{"values":"https://www.examples.com/"}"#;
 
         let serialized = not_err!(serde_json::to_string(&test));
         assert_eq!(expected_json, serialized);
 
-        let deserialized: SingleOrMultipleStringOrUris = not_err!(serde_json::from_str(&serialized));
+        let deserialized: SingleOrMultipleStrings = not_err!(serde_json::from_str(&serialized));
         assert_eq!(deserialized, test);
-        assert!(
-            deserialized
-                .values
-                .contains(&FromStr::from_str("https://www.examples.com").unwrap())
-        );
-        assert!(
-            !deserialized
-                .values
-                .contains(&FromStr::from_str("https://ecorp.com").unwrap())
-        );
+        assert!(deserialized.values.contains("https://www.examples.com/"));
+        assert!(!deserialized.values.contains("https://ecorp.com"));
     }
 
     #[test]
     fn multiple_string_or_uri_serialization_round_trip() {
-        let test = SingleOrMultipleStringOrUris {
+        let test = SingleOrMultipleStrings {
             values: SingleOrMultiple::Multiple(vec![
                 not_err!(FromStr::from_str("foo")),
                 not_err!(FromStr::from_str("https://www.example.com/")),
@@ -1339,37 +1140,20 @@ mod tests {
                 not_err!(FromStr::from_str("baz")),
             ]),
         };
-        let expected_json =
-            r#"{"values":["foo","https://www.example.com/","data:text/plain,Hello?World#","http://[::1]/","baz"]}"#;
+        let expected_json = r#"{"values":["foo","https://www.example.com/","data:text/plain,Hello?World#","http://[::1]/","baz"]}"#;
 
         let serialized = not_err!(serde_json::to_string(&test));
         assert_eq!(expected_json, serialized);
 
-        let deserialized: SingleOrMultipleStringOrUris = not_err!(serde_json::from_str(&serialized));
+        let deserialized: SingleOrMultipleStrings = not_err!(serde_json::from_str(&serialized));
         assert_eq!(deserialized, test);
 
-        assert!(deserialized.values.contains(&FromStr::from_str("foo").unwrap()));
-        assert!(
-            deserialized
-                .values
-                .contains(&FromStr::from_str("https://www.example.com").unwrap())
-        );
-        assert!(
-            deserialized
-                .values
-                .contains(&FromStr::from_str("data:text/plain,Hello?World#").unwrap())
-        );
-        assert!(
-            deserialized
-                .values
-                .contains(&FromStr::from_str("http://[::1]").unwrap())
-        );
-        assert!(deserialized.values.contains(&FromStr::from_str("baz").unwrap()));
-        assert!(
-            !deserialized
-                .values
-                .contains(&FromStr::from_str("https://ecorp.com").unwrap())
-        );
+        assert!(deserialized.values.contains("foo"));
+        assert!(deserialized.values.contains("https://www.example.com/"));
+        assert!(deserialized.values.contains("data:text/plain,Hello?World#"));
+        assert!(deserialized.values.contains("http://[::1]/"));
+        assert!(deserialized.values.contains("baz"));
+        assert!(!deserialized.values.contains("https://ecorp.com"));
     }
 
     #[test]
@@ -1410,73 +1194,14 @@ mod tests {
             not_before: Some(1234.into()),
             ..Default::default()
         };
-        let expected_json = r#"{"iss":"https://www.acme.com/","aud":"htts://acme-customer.com/","nbf":1234}"#;
+        let expected_json =
+            r#"{"iss":"https://www.acme.com/","aud":"htts://acme-customer.com/","nbf":1234}"#;
 
         let serialized = not_err!(serde_json::to_string(&claim));
         assert_eq!(expected_json, serialized);
 
         let deserialized: RegisteredClaims = not_err!(serde_json::from_str(&serialized));
         assert_eq!(deserialized, claim);
-    }
-
-    #[test]
-    fn claims_set_serialization_tokens_round_trip() {
-        let claim = ClaimsSet::<PrivateClaims> {
-            registered: RegisteredClaims {
-                issuer: Some(not_err!(FromStr::from_str("https://www.acme.com/"))),
-                subject: Some(not_err!(FromStr::from_str("John Doe"))),
-                audience: Some(SingleOrMultiple::Single(not_err!(FromStr::from_str(
-                    "htts://acme-customer.com/"
-                )))),
-                not_before: Some((-1234).into()),
-                ..Default::default()
-            },
-            private: PrivateClaims {
-                department: "Toilet Cleaning".to_string(),
-                company: "ACME".to_string(),
-            },
-        };
-
-        assert_tokens(
-            &claim,
-            &[
-                Token::Map { len: Some(6) },
-                Token::Str("iss"),
-                Token::Str("https://www.acme.com/"),
-                Token::Str("sub"),
-                Token::Str("John Doe"),
-                Token::Str("aud"),
-                Token::Str("htts://acme-customer.com/"),
-                Token::Str("nbf"),
-                Token::I64(-1234),
-                Token::Str("company"),
-                Token::Str("ACME"),
-                Token::Str("department"),
-                Token::Str("Toilet Cleaning"),
-                Token::MapEnd,
-            ],
-        );
-    }
-
-    #[test]
-    fn claims_set_serialization_tokens_error() {
-        let claim = ClaimsSet::<InvalidPrivateClaim> {
-            registered: RegisteredClaims {
-                issuer: Some(not_err!(FromStr::from_str("https://www.acme.com"))),
-                subject: Some(not_err!(FromStr::from_str("John Doe"))),
-                audience: Some(SingleOrMultiple::Single(not_err!(FromStr::from_str(
-                    "htts://acme-customer.com"
-                )))),
-                not_before: Some(1234.into()),
-                ..Default::default()
-            },
-            private: InvalidPrivateClaim {
-                sub: "John Doe".to_string(),
-                company: "ACME".to_string(),
-            },
-        };
-
-        assert_ser_tokens_error(&claim, &[], "Structs have duplicate keys");
     }
 
     #[test]
@@ -1509,8 +1234,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Structs have duplicate keys")]
-    fn invalid_private_claims_will_fail_to_serialize() {
+    // serde's flatten will serialize them twice
+    fn duplicate_claims_round_trip() {
         let claim = ClaimsSet::<InvalidPrivateClaim> {
             registered: RegisteredClaims {
                 issuer: Some(not_err!(FromStr::from_str("https://www.acme.com"))),
@@ -1527,7 +1252,13 @@ mod tests {
             },
         };
 
-        let _ = serde_json::to_string(&claim).unwrap();
+        let json = serde_json::to_string(&claim).unwrap();
+        assert_eq!(2, json.matches("\"sub\"").count());
+
+        let duplicate: Result<ClaimsSet<InvalidPrivateClaim>, _> = serde_json::from_str(&json);
+        assert!(duplicate.is_err());
+        let error = duplicate.unwrap_err().to_string();
+        assert!(error.contains("duplicate field `sub`"));
     }
 
     #[test]
@@ -1597,7 +1328,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "MissingRequiredClaims([\"exp\", \"nbf\", \"iat\", \"aud\", \"iss\", \"sub\", \"jti\"])")]
+    #[should_panic(
+        expected = "MissingRequiredClaims([\"exp\", \"nbf\", \"iat\", \"aud\", \"iss\", \"sub\", \"jti\"])"
+    )]
     fn validate_times_missing_all() {
         let registered_claims: RegisteredClaims = Default::default();
         let options = ClaimPresenceOptions::strict();
@@ -1607,7 +1340,7 @@ mod tests {
     #[test]
     fn validate_times_catch_future_token() {
         let temporal_options = TemporalOptions {
-            now: Some(Utc.timestamp(0, 0)),
+            now: Some(Utc.timestamp_opt(0, 0).unwrap()),
             ..Default::default()
         };
 
@@ -1618,14 +1351,17 @@ mod tests {
 
         assert_eq!(
             Err(ValidationError::NotYetValid(Duration::seconds(10))),
-            registered_claims.validate_iat(Validation::Validate((Duration::seconds(0), temporal_options)))
+            registered_claims.validate_iat(Validation::Validate((
+                Duration::seconds(0),
+                temporal_options
+            )))
         );
     }
 
     #[test]
     fn validate_times_catch_too_old_token() {
         let temporal_options = TemporalOptions {
-            now: Some(Utc.timestamp(40, 0)),
+            now: Some(Utc.timestamp_opt(40, 0).unwrap()),
             ..Default::default()
         };
 
@@ -1636,14 +1372,17 @@ mod tests {
 
         assert_eq!(
             Err(ValidationError::TooOld(Duration::seconds(5))),
-            registered_claims.validate_iat(Validation::Validate((Duration::seconds(25), temporal_options)))
+            registered_claims.validate_iat(Validation::Validate((
+                Duration::seconds(25),
+                temporal_options
+            )))
         );
     }
 
     #[test]
     fn validate_times_catch_expired_token() {
         let temporal_options = TemporalOptions {
-            now: Some(Utc.timestamp(2, 0)),
+            now: Some(Utc.timestamp_opt(2, 0).unwrap()),
             ..Default::default()
         };
 
@@ -1661,7 +1400,7 @@ mod tests {
     #[test]
     fn validate_times_catch_early_token() {
         let temporal_options = TemporalOptions {
-            now: Some(Utc.timestamp(0, 0)),
+            now: Some(Utc.timestamp_opt(0, 0).unwrap()),
             ..Default::default()
         };
 
@@ -1702,21 +1441,19 @@ mod tests {
     #[test]
     fn validate_issuer_catch_mismatch() {
         let registered_claims = RegisteredClaims {
-            issuer: Some(StringOrUri::String("issuer".into())),
+            issuer: Some("issuer".to_string()),
             ..Default::default()
         };
 
         assert_eq!(
-            Err(ValidationError::InvalidIssuer(StringOrUri::String("issuer".into()))),
-            registered_claims.validate_iss(Validation::Validate(StringOrUri::Uri(
-                Url::parse("http://issuer").unwrap()
-            )))
+            Err(ValidationError::InvalidIssuer("issuer".to_string())),
+            registered_claims.validate_iss(Validation::Validate("http://issuer".to_string()))
         );
     }
 
     #[test]
     fn validate_audience_when_single() {
-        let aud = SingleOrMultiple::Single(StringOrUri::String("audience".into()));
+        let aud = SingleOrMultiple::Single("audience".to_string());
 
         let registered_claims = RegisteredClaims {
             audience: Some(aud.clone()),
@@ -1725,28 +1462,24 @@ mod tests {
 
         assert_eq!(
             Err(ValidationError::InvalidAudience(aud.clone())),
-            registered_claims.validate_aud(Validation::Validate(StringOrUri::Uri(
-                Url::parse("http://audience").unwrap()
-            )))
+            registered_claims.validate_aud(Validation::Validate("http://audience".to_string()))
         );
 
         assert_eq!(
-            Err(ValidationError::InvalidAudience(aud.clone())),
-            registered_claims.validate_aud(Validation::Validate(StringOrUri::String("audience2".into())))
+            Err(ValidationError::InvalidAudience(aud)),
+            registered_claims.validate_aud(Validation::Validate("audience2".to_string()))
         );
 
         assert_eq!(
             Ok(()),
-            registered_claims.validate_aud(Validation::Validate(StringOrUri::String("audience".into())))
+            registered_claims.validate_aud(Validation::Validate("audience".to_string()))
         );
     }
 
     #[test]
     fn validate_audience_when_multiple() {
-        let aud = SingleOrMultiple::Multiple(vec![
-            StringOrUri::String("audience".into()),
-            StringOrUri::Uri(Url::parse("http://audience").unwrap()),
-        ]);
+        let aud =
+            SingleOrMultiple::Multiple(vec!["audience".to_string(), "http://audience".to_string()]);
 
         let registered_claims = RegisteredClaims {
             audience: Some(aud.clone()),
@@ -1755,24 +1488,22 @@ mod tests {
 
         assert_eq!(
             Ok(()),
-            registered_claims.validate_aud(Validation::Validate(StringOrUri::Uri(
-                Url::parse("http://audience").unwrap()
-            )))
+            registered_claims.validate_aud(Validation::Validate("http://audience".to_string()))
         );
 
         assert_eq!(
             Err(ValidationError::InvalidAudience(aud.clone())),
-            registered_claims.validate_aud(Validation::Validate(StringOrUri::String("audience2".into())))
+            registered_claims.validate_aud(Validation::Validate("audience2".to_string()))
         );
 
         assert_eq!(
-            Err(ValidationError::InvalidAudience(aud.clone())),
-            registered_claims.validate_aud(Validation::Validate(StringOrUri::String("https://audience".into())))
+            Err(ValidationError::InvalidAudience(aud)),
+            registered_claims.validate_aud(Validation::Validate("https://audience".to_string()))
         );
 
         assert_eq!(
             Ok(()),
-            registered_claims.validate_aud(Validation::Validate(StringOrUri::String("audience".into())))
+            registered_claims.validate_aud(Validation::Validate("audience".to_string()))
         );
     }
 
@@ -1782,17 +1513,17 @@ mod tests {
             expiry: Some(999.into()),
             not_before: Some(1.into()),
             issued_at: Some(95.into()),
-            subject: Some(StringOrUri::String("subject".into())),
-            issuer: Some(StringOrUri::String("issuer".into())),
+            subject: Some("subject".to_string()),
+            issuer: Some("issuer".to_string()),
             audience: Some(SingleOrMultiple::Multiple(vec![
-                StringOrUri::Uri(Url::parse("http://audience").unwrap()),
-                StringOrUri::String("audience".into()),
+                "http://audience".to_string(),
+                "audience".to_string(),
             ])),
             id: Some("id".into()),
         };
 
         let temporal_options = TemporalOptions {
-            now: Some(Utc.timestamp(100, 0)),
+            now: Some(Utc.timestamp_opt(100, 0).unwrap()),
             ..Default::default()
         };
 
@@ -1803,8 +1534,8 @@ mod tests {
             expiry: Validation::Validate(()),
             not_before: Validation::Validate(()),
             issued_at: Validation::Validate(Duration::max_value()),
-            audience: Validation::Validate(StringOrUri::String("audience".into())),
-            issuer: Validation::Validate(StringOrUri::String("issuer".into())),
+            audience: Validation::Validate("audience".to_string()),
+            issuer: Validation::Validate("issuer".to_string()),
         };
 
         not_err!(registered_claims.validate(validation_options));
@@ -1820,7 +1551,7 @@ mod tests {
         };
 
         let temporal_options = TemporalOptions {
-            now: Some(Utc.timestamp(100, 0)),
+            now: Some(Utc.timestamp_opt(100, 0).unwrap()),
             epsilon: Duration::seconds(10),
         };
 

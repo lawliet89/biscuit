@@ -29,7 +29,7 @@ where
     impl<'de> de::Visitor<'de> for BytesVisitor {
         type Value = Option<Vec<u8>>;
 
-        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("a URL safe base64 encoding of a byte sequence")
         }
 
@@ -51,7 +51,9 @@ where
         where
             E: de::Error,
         {
-            let bytes = BASE64URL_NOPAD.decode(value.as_bytes()).map_err(E::custom)?;
+            let bytes = BASE64URL_NOPAD
+                .decode(value.as_bytes())
+                .map_err(E::custom)?;
             Ok(Some(bytes))
         }
     }
@@ -61,7 +63,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use serde_json;
+    use serde::{Deserialize, Serialize};
+
     use serde_test::{assert_tokens, Token};
 
     #[derive(Serialize, Deserialize, Eq, PartialEq, Debug)]

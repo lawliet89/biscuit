@@ -3,18 +3,21 @@
 //! Code for implementing JWA according to [RFC 7518](https://tools.ietf.org/html/rfc7518).
 //!
 //! Typically, you will not use these directly, but as part of a JWS or JWE.
+
 use std::fmt;
 
+use once_cell::sync::Lazy;
 use ring::constant_time::verify_slices_are_equal;
 use ring::rand::SystemRandom;
-use ring::{aead, digest, hmac, rand, signature};
+use ring::signature::KeyPair;
+use ring::{aead, hmac, signature};
 use serde::de::DeserializeOwned;
-use serde::Serialize;
-use untrusted;
+use serde::{Deserialize, Serialize};
 
-use errors::Error;
-use jwk;
-use jws::Secret;
+use crate::errors::Error;
+use crate::jwk;
+use crate::jws::Secret;
+use crate::Empty;
 
 pub use ring::rand::SecureRandom;
 
@@ -24,11 +27,9 @@ const AES_GCM_TAG_SIZE: usize = 128 / 8;
 const AES_GCM_NONCE_LENGTH: usize = 96 / 8;
 
 /// A zeroed AES GCM Nonce EncryptionOptions
-lazy_static! {
-    static ref AES_GCM_ZEROED_NONCE: EncryptionOptions = EncryptionOptions::AES_GCM {
-        nonce: vec![0; AES_GCM_NONCE_LENGTH],
-    };
-}
+static AES_GCM_ZEROED_NONCE: Lazy<EncryptionOptions> = Lazy::new(|| EncryptionOptions::AES_GCM {
+    nonce: vec![0; AES_GCM_NONCE_LENGTH],
+});
 
 /// A default `None` `EncryptionOptions`
 pub(crate) const NONE_ENCRYPTION_OPTIONS: &EncryptionOptions = &EncryptionOptions::None;
@@ -36,8 +37,10 @@ pub(crate) const NONE_ENCRYPTION_OPTIONS: &EncryptionOptions = &EncryptionOption
 /// Options to be passed in while performing an encryption operation, if required by the algorithm.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[allow(non_camel_case_types)]
+#[derive(Default)]
 pub enum EncryptionOptions {
     /// No options are required. Most algorithms do not require additional parameters
+    #[default]
     None,
     /// Options for AES GCM encryption.
     AES_GCM {
@@ -71,12 +74,14 @@ pub enum Algorithm {
 #[derive(Debug, Eq, PartialEq, Copy, Clone, Serialize, Deserialize)]
 /// The algorithms supported for digital signature and MACs, defined by
 /// [RFC7518#3](https://tools.ietf.org/html/rfc7518#section-3).
+#[derive(Default)]
 pub enum SignatureAlgorithm {
     /// No encryption/signature is included for the JWT.
     /// During verification, the signature _MUST BE_ empty or verification  will fail.
     #[serde(rename = "none")]
     None,
     /// HMAC using SHA-256
+    #[default]
     HS256,
     /// HMAC using SHA-384
     HS384,
@@ -111,6 +116,7 @@ pub enum SignatureAlgorithm {
 /// Algorithms for key management as defined in [RFC7518#4](https://tools.ietf.org/html/rfc7518#section-4)
 #[derive(Debug, Eq, PartialEq, Copy, Clone, Serialize, Deserialize)]
 #[allow(non_camel_case_types)]
+#[derive(Default)]
 pub enum KeyManagementAlgorithm {
     /// RSAES-PKCS1-v1_5
     RSA1_5,
@@ -129,6 +135,7 @@ pub enum KeyManagementAlgorithm {
     A256KW,
     /// Direct use of a shared symmetric key
     #[serde(rename = "dir")]
+    #[default]
     DirectSymmetricKey,
     /// ECDH-ES using Concat KDF
     #[serde(rename = "ECDH-ES")]
@@ -142,12 +149,12 @@ pub enum KeyManagementAlgorithm {
     /// ECDH-ES using Concat KDF and "A256KW" wrapping
     #[serde(rename = "ECDH-ES+A256KW")]
     ECDH_ES_A256KW,
-    /// Key wrapping with AES GCM using 128-bit key	alg
+    /// Key wrapping with AES GCM using 128-bit key alg
     A128GCMKW,
     /// Key wrapping with AES GCM using 192-bit key alg.
     /// This is [not supported](https://github.com/briansmith/ring/issues/112) by `ring`.
     A192GCMKW,
-    /// Key wrapping with AES GCM using 256-bit key	alg
+    /// Key wrapping with AES GCM using 256-bit key alg
     A256GCMKW,
     /// PBES2 with HMAC SHA-256 and "A128KW" wrapping
     #[serde(rename = "PBES2-HS256+A128KW")]
@@ -180,17 +187,19 @@ pub enum KeyManagementAlgorithmType {
 /// See [RFC7518#5](https://tools.ietf.org/html/rfc7518#section-5)
 #[derive(Debug, Eq, PartialEq, Copy, Clone, Serialize, Deserialize)]
 #[allow(non_camel_case_types)]
+#[derive(Default)]
 pub enum ContentEncryptionAlgorithm {
-    /// AES_128_CBC_HMAC_SHA_256 authenticated encryption algorithm	enc
+    /// AES_128_CBC_HMAC_SHA_256 authenticated encryption algorithm enc
     #[serde(rename = "A128CBC-HS256")]
     A128CBC_HS256,
-    /// AES_192_CBC_HMAC_SHA_384 authenticated encryption algorithm	enc
+    /// AES_192_CBC_HMAC_SHA_384 authenticated encryption algorithm enc
     #[serde(rename = "A192CBC-HS384")]
     A192CBC_HS384,
-    /// AES_256_CBC_HMAC_SHA_512 authenticated encryption algorithm	enc
+    /// AES_256_CBC_HMAC_SHA_512 authenticated encryption algorithm enc
     #[serde(rename = "A256CBC-HS512")]
     A256CBC_HS512,
     /// AES GCM using 128-bit key
+    #[default]
     A128GCM,
     /// AES GCM using 192-bit key
     /// This is [not supported](https://github.com/briansmith/ring/issues/112) by `ring`.
@@ -213,34 +222,10 @@ pub struct EncryptionResult {
     pub additional_data: Vec<u8>,
 }
 
-impl Default for EncryptionOptions {
-    fn default() -> Self {
-        EncryptionOptions::None
-    }
-}
-
-impl Default for SignatureAlgorithm {
-    fn default() -> Self {
-        SignatureAlgorithm::HS256
-    }
-}
-
-impl Default for KeyManagementAlgorithm {
-    fn default() -> Self {
-        KeyManagementAlgorithm::DirectSymmetricKey
-    }
-}
-
-impl Default for ContentEncryptionAlgorithm {
-    fn default() -> Self {
-        ContentEncryptionAlgorithm::A128GCM
-    }
-}
-
 impl EncryptionOptions {
     /// Description of the type of key
     pub fn description(&self) -> &'static str {
-        match *self {
+        match self {
             EncryptionOptions::None => "None",
             EncryptionOptions::AES_GCM { .. } => "AES GCM Nonce/Initialization Vector",
         }
@@ -248,17 +233,17 @@ impl EncryptionOptions {
 }
 
 impl fmt::Display for EncryptionOptions {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.description())
     }
 }
 
 impl SignatureAlgorithm {
     /// Take some bytes and sign it according to the algorithm and secret provided.
-    pub fn sign(&self, data: &[u8], secret: &Secret) -> Result<Vec<u8>, Error> {
+    pub fn sign(self, data: &[u8], secret: &Secret) -> Result<Vec<u8>, Error> {
         use self::SignatureAlgorithm::*;
 
-        match *self {
+        match self {
             None => Self::sign_none(secret),
             HS256 | HS384 | HS512 => Self::sign_hmac(data, secret, self),
             RS256 | RS384 | RS512 | PS256 | PS384 | PS512 => Self::sign_rsa(data, secret, self),
@@ -268,10 +253,15 @@ impl SignatureAlgorithm {
     }
 
     /// Verify signature based on the algorithm and secret provided.
-    pub fn verify(&self, expected_signature: &[u8], data: &[u8], secret: &Secret) -> Result<(), Error> {
+    pub fn verify(
+        self,
+        expected_signature: &[u8],
+        data: &[u8],
+        secret: &Secret,
+    ) -> Result<(), Error> {
         use self::SignatureAlgorithm::*;
 
-        match *self {
+        match self {
             None => Self::verify_none(expected_signature, secret),
             HS256 | HS384 | HS512 => Self::verify_hmac(expected_signature, data, secret, self),
             RS256 | RS384 | RS512 | PS256 | PS384 | PS512 | ES256 | ES384 | ES512 | ED25519 => {
@@ -289,31 +279,39 @@ impl SignatureAlgorithm {
         Ok(vec![])
     }
 
-    fn sign_hmac(data: &[u8], secret: &Secret, algorithm: &SignatureAlgorithm) -> Result<Vec<u8>, Error> {
+    fn sign_hmac(
+        data: &[u8],
+        secret: &Secret,
+        algorithm: SignatureAlgorithm,
+    ) -> Result<Vec<u8>, Error> {
         let secret = match *secret {
             Secret::Bytes(ref secret) => secret,
             _ => Err("Invalid secret type. A byte array is required".to_string())?,
         };
 
-        let digest = match *algorithm {
-            SignatureAlgorithm::HS256 => &digest::SHA256,
-            SignatureAlgorithm::HS384 => &digest::SHA384,
-            SignatureAlgorithm::HS512 => &digest::SHA512,
+        let algorithm = match algorithm {
+            SignatureAlgorithm::HS256 => &hmac::HMAC_SHA256,
+            SignatureAlgorithm::HS384 => &hmac::HMAC_SHA384,
+            SignatureAlgorithm::HS512 => &hmac::HMAC_SHA512,
             _ => unreachable!("Should not happen"),
         };
-        let key = hmac::SigningKey::new(digest, secret);
+        let key = hmac::Key::new(*algorithm, secret);
         Ok(hmac::sign(&key, data).as_ref().to_vec())
     }
 
-    fn sign_rsa(data: &[u8], secret: &Secret, algorithm: &SignatureAlgorithm) -> Result<Vec<u8>, Error> {
+    fn sign_rsa(
+        data: &[u8],
+        secret: &Secret,
+        algorithm: SignatureAlgorithm,
+    ) -> Result<Vec<u8>, Error> {
         let key_pair = match *secret {
-            Secret::RSAKeyPair(ref key_pair) => key_pair,
-            _ => Err("Invalid secret type. A RSAKeyPair is required".to_string())?,
+            Secret::RsaKeyPair(ref key_pair) => key_pair,
+            _ => Err("Invalid secret type. A RsaKeyPair is required".to_string())?,
         };
-        let mut signing_state = signature::RSASigningState::new(key_pair.clone())?;
-        let rng = rand::SystemRandom::new();
-        let mut signature = vec![0; signing_state.key_pair().public_modulus_len()];
-        let padding_algorithm: &signature::RSAEncoding = match *algorithm {
+
+        let rng = SystemRandom::new();
+        let mut signature = vec![0; key_pair.public().modulus_len()];
+        let padding_algorithm: &dyn signature::RsaEncoding = match algorithm {
             SignatureAlgorithm::RS256 => &signature::RSA_PKCS1_SHA256,
             SignatureAlgorithm::RS384 => &signature::RSA_PKCS1_SHA384,
             SignatureAlgorithm::RS512 => &signature::RSA_PKCS1_SHA512,
@@ -322,22 +320,26 @@ impl SignatureAlgorithm {
             SignatureAlgorithm::PS512 => &signature::RSA_PSS_SHA512,
             _ => unreachable!("Should not happen"),
         };
-        signing_state.sign(padding_algorithm, &rng, data, &mut signature)?;
+
+        key_pair.sign(padding_algorithm, &rng, data, &mut signature)?;
         Ok(signature)
     }
 
-    fn sign_ecdsa(data: &[u8], secret: &Secret, algorithm: &SignatureAlgorithm) -> Result<Vec<u8>, Error> {
+    fn sign_ecdsa(
+        data: &[u8],
+        secret: &Secret,
+        algorithm: SignatureAlgorithm,
+    ) -> Result<Vec<u8>, Error> {
         let key_pair = match *secret {
-            Secret::ECDSAKeyPair(ref key_pair) => key_pair,
-            _ => Err("Invalid secret type. An ECDSAKeyPair is required".to_string())?,
+            Secret::EcdsaKeyPair(ref key_pair) => key_pair,
+            _ => Err("Invalid secret type. An EcdsaKeyPair is required".to_string())?,
         };
         if let SignatureAlgorithm::ES512 = algorithm {
             // See https://github.com/briansmith/ring/issues/268
             Err(Error::UnsupportedOperation)
         } else {
-            let rng = rand::SystemRandom::new();
-            let data = untrusted::Input::from(data);
-            let sig = key_pair.as_ref().sign(data, &rng)?;
+            let rng = SystemRandom::new();
+            let sig = key_pair.as_ref().sign(&rng, data)?;
             Ok(sig.as_ref().to_vec())
         }
     }
@@ -368,26 +370,23 @@ impl SignatureAlgorithm {
         expected_signature: &[u8],
         data: &[u8],
         secret: &Secret,
-        algorithm: &SignatureAlgorithm,
+        algorithm: SignatureAlgorithm,
     ) -> Result<(), Error> {
         let actual_signature = Self::sign_hmac(data, secret, algorithm)?;
-        Ok(verify_slices_are_equal(
-            expected_signature.as_ref(),
-            actual_signature.as_ref(),
-        )?)
+        verify_slices_are_equal(expected_signature, actual_signature.as_ref())?;
+        Ok(())
     }
 
     fn verify_public_key(
         expected_signature: &[u8],
         data: &[u8],
         secret: &Secret,
-        algorithm: &SignatureAlgorithm,
+        algorithm: SignatureAlgorithm,
     ) -> Result<(), Error> {
         match *secret {
             Secret::PublicKey(ref public_key) => {
-                let public_key_der = untrusted::Input::from(public_key.as_slice());
-
-                let verification_algorithm: &signature::VerificationAlgorithm = match *algorithm {
+                let verification_algorithm: &dyn signature::VerificationAlgorithm = match algorithm
+                {
                     SignatureAlgorithm::RS256 => &signature::RSA_PKCS1_2048_8192_SHA256,
                     SignatureAlgorithm::RS384 => &signature::RSA_PKCS1_2048_8192_SHA384,
                     SignatureAlgorithm::RS512 => &signature::RSA_PKCS1_2048_8192_SHA512,
@@ -401,17 +400,32 @@ impl SignatureAlgorithm {
                     _ => unreachable!("Should not happen"),
                 };
 
-                let message = untrusted::Input::from(data);
-                let expected_signature = untrusted::Input::from(expected_signature);
-                Ok(signature::verify(
+                let public_key = signature::UnparsedPublicKey::new(
                     verification_algorithm,
-                    public_key_der,
-                    message,
-                    expected_signature,
-                )?)
+                    public_key.as_slice(),
+                );
+                public_key.verify(data, expected_signature)?;
+                Ok(())
+            }
+            Secret::RsaKeyPair(ref keypair) => {
+                let verification_algorithm: &dyn signature::VerificationAlgorithm = match algorithm
+                {
+                    SignatureAlgorithm::RS256 => &signature::RSA_PKCS1_2048_8192_SHA256,
+                    SignatureAlgorithm::RS384 => &signature::RSA_PKCS1_2048_8192_SHA384,
+                    SignatureAlgorithm::RS512 => &signature::RSA_PKCS1_2048_8192_SHA512,
+                    SignatureAlgorithm::PS256 => &signature::RSA_PSS_2048_8192_SHA256,
+                    SignatureAlgorithm::PS384 => &signature::RSA_PSS_2048_8192_SHA384,
+                    SignatureAlgorithm::PS512 => &signature::RSA_PSS_2048_8192_SHA512,
+                    _ => unreachable!("Should not happen"),
+                };
+
+                let public_key =
+                    signature::UnparsedPublicKey::new(verification_algorithm, keypair.public_key());
+                public_key.verify(data, expected_signature)?;
+                Ok(())
             }
             Secret::RSAModulusExponent { ref n, ref e } => {
-                let params = match *algorithm {
+                let params = match algorithm {
                     SignatureAlgorithm::RS256 => &signature::RSA_PKCS1_2048_8192_SHA256,
                     SignatureAlgorithm::RS384 => &signature::RSA_PKCS1_2048_8192_SHA384,
                     SignatureAlgorithm::RS512 => &signature::RSA_PKCS1_2048_8192_SHA512,
@@ -423,12 +437,26 @@ impl SignatureAlgorithm {
 
                 let n_big_endian = n.to_bytes_be();
                 let e_big_endian = e.to_bytes_be();
-                let n = untrusted::Input::from(&n_big_endian);
-                let e = untrusted::Input::from(&e_big_endian);
-                let message = untrusted::Input::from(data);
-                let signature = untrusted::Input::from(expected_signature);
+                let public_key = signature::RsaPublicKeyComponents {
+                    n: n_big_endian,
+                    e: e_big_endian,
+                };
+                public_key.verify(params, data, expected_signature)?;
+                Ok(())
+            }
+            Secret::EcdsaKeyPair(ref keypair) => {
+                let verification_algorithm: &dyn signature::VerificationAlgorithm = match algorithm
+                {
+                    SignatureAlgorithm::ES256 => &signature::ECDSA_P256_SHA256_FIXED,
+                    SignatureAlgorithm::ES384 => &signature::ECDSA_P384_SHA384_FIXED,
+                    SignatureAlgorithm::ES512 => Err(Error::UnsupportedOperation)?,
+                    _ => unreachable!("Should not happen"),
+                };
 
-                Ok(signature::primitive::verify_rsa(params, (n, e), message, signature)?)
+                let public_key =
+                    signature::UnparsedPublicKey::new(verification_algorithm, keypair.public_key());
+                public_key.verify(data, expected_signature)?;
+                Ok(())
             }
             _ => unreachable!("This is a private method and should not be called erroneously."),
         }
@@ -437,16 +465,20 @@ impl SignatureAlgorithm {
 
 impl KeyManagementAlgorithm {
     /// Returns the type of operations that the algorithm is intended to support
-    pub fn algorithm_type(&self) -> KeyManagementAlgorithmType {
+    pub fn algorithm_type(self) -> KeyManagementAlgorithmType {
         use self::KeyManagementAlgorithm::*;
 
-        match *self {
-            A128KW | A192KW | A256KW | A128GCMKW | A192GCMKW | A256GCMKW | PBES2_HS256_A128KW | PBES2_HS384_A192KW
-            | PBES2_HS512_A256KW => KeyManagementAlgorithmType::SymmetricKeyWrapping,
+        match self {
+            A128KW | A192KW | A256KW | A128GCMKW | A192GCMKW | A256GCMKW | PBES2_HS256_A128KW
+            | PBES2_HS384_A192KW | PBES2_HS512_A256KW => {
+                KeyManagementAlgorithmType::SymmetricKeyWrapping
+            }
             RSA1_5 | RSA_OAEP | RSA_OAEP_256 => KeyManagementAlgorithmType::AsymmetricKeyEncryption,
             DirectSymmetricKey => KeyManagementAlgorithmType::DirectEncryption,
             ECDH_ES => KeyManagementAlgorithmType::DirectKeyAgreement,
-            ECDH_ES_A128KW | ECDH_ES_A192KW | ECDH_ES_A256KW => KeyManagementAlgorithmType::KeyAgreementWithKeyWrapping,
+            ECDH_ES_A128KW | ECDH_ES_A192KW | ECDH_ES_A256KW => {
+                KeyManagementAlgorithmType::KeyAgreementWithKeyWrapping
+            }
         }
     }
 
@@ -455,36 +487,43 @@ impl KeyManagementAlgorithm {
     /// If the algorithm is `dir` or `DirectSymmetricKey`, the key provided is the CEK.
     /// Otherwise, the appropriate algorithm will be used to derive or generate the required CEK
     /// using the provided key.
-    pub fn cek<T>(&self, content_alg: ContentEncryptionAlgorithm, key: &jwk::JWK<T>) -> Result<jwk::JWK<::Empty>, Error>
+    pub fn cek<T>(
+        self,
+        content_alg: ContentEncryptionAlgorithm,
+        key: &jwk::JWK<T>,
+    ) -> Result<jwk::JWK<Empty>, Error>
     where
         T: Serialize + DeserializeOwned,
     {
         use self::KeyManagementAlgorithm::*;
 
-        match *self {
+        match self {
             DirectSymmetricKey => self.cek_direct(key),
             A128GCMKW | A256GCMKW => self.cek_aes_gcm(content_alg),
             _ => Err(Error::UnsupportedOperation),
         }
     }
 
-    fn cek_direct<T>(&self, key: &jwk::JWK<T>) -> Result<jwk::JWK<::Empty>, Error>
+    fn cek_direct<T>(self, key: &jwk::JWK<T>) -> Result<jwk::JWK<Empty>, Error>
     where
         T: Serialize + DeserializeOwned,
     {
         match key.key_type() {
-            jwk::KeyType::Octect => Ok(key.clone_without_additional()),
-            others => Err(unexpected_key_type_error!(jwk::KeyType::Octect, others)),
+            jwk::KeyType::Octet => Ok(key.clone_without_additional()),
+            others => Err(unexpected_key_type_error!(jwk::KeyType::Octet, others)),
         }
     }
 
-    fn cek_aes_gcm(&self, content_alg: ContentEncryptionAlgorithm) -> Result<jwk::JWK<::Empty>, Error> {
+    fn cek_aes_gcm(
+        self,
+        content_alg: ContentEncryptionAlgorithm,
+    ) -> Result<jwk::JWK<Empty>, Error> {
         let key = content_alg.generate_key()?;
         Ok(jwk::JWK {
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 value: key,
                 key_type: Default::default(),
-            },
+            }),
             common: jwk::CommonParameters {
                 public_key_use: Some(jwk::PublicKeyUse::Encryption),
                 algorithm: Some(Algorithm::ContentEncryption(content_alg)),
@@ -496,18 +535,21 @@ impl KeyManagementAlgorithm {
 
     /// Encrypt or wrap a Content Encryption Key with the provided algorithm
     pub fn wrap_key<T: Serialize + DeserializeOwned>(
-        &self,
+        self,
         payload: &[u8],
         key: &jwk::JWK<T>,
         options: &EncryptionOptions,
     ) -> Result<EncryptionResult, Error> {
         use self::KeyManagementAlgorithm::*;
 
-        match *self {
+        match self {
             A128GCMKW | A192GCMKW | A256GCMKW => self.aes_gcm_encrypt(payload, key, options),
             DirectSymmetricKey => match *options {
                 EncryptionOptions::None => Ok(Default::default()),
-                ref other => Err(unexpected_encryption_options_error!(EncryptionOptions::None, other)),
+                ref other => Err(unexpected_encryption_options_error!(
+                    EncryptionOptions::None,
+                    other
+                )),
             },
             _ => Err(Error::UnsupportedOperation),
         }
@@ -515,14 +557,14 @@ impl KeyManagementAlgorithm {
 
     /// Decrypt or unwrap a CEK with the provided algorithm
     pub fn unwrap_key<T: Serialize + DeserializeOwned>(
-        &self,
+        self,
         encrypted: &EncryptionResult,
         content_alg: ContentEncryptionAlgorithm,
         key: &jwk::JWK<T>,
-    ) -> Result<jwk::JWK<::Empty>, Error> {
+    ) -> Result<jwk::JWK<Empty>, Error> {
         use self::KeyManagementAlgorithm::*;
 
-        match *self {
+        match self {
             A128GCMKW | A192GCMKW | A256GCMKW => self.aes_gcm_decrypt(encrypted, content_alg, key),
             DirectSymmetricKey => Ok(key.clone_without_additional()),
             _ => Err(Error::UnsupportedOperation),
@@ -530,14 +572,14 @@ impl KeyManagementAlgorithm {
     }
 
     fn aes_gcm_encrypt<T: Serialize + DeserializeOwned>(
-        &self,
+        self,
         payload: &[u8],
         key: &jwk::JWK<T>,
         options: &EncryptionOptions,
     ) -> Result<EncryptionResult, Error> {
         use self::KeyManagementAlgorithm::*;
 
-        let algorithm = match *self {
+        let algorithm = match self {
             A128GCMKW => &aead::AES_128_GCM,
             A256GCMKW => &aead::AES_256_GCM,
             _ => Err(Error::UnsupportedOperation)?,
@@ -545,7 +587,10 @@ impl KeyManagementAlgorithm {
 
         let nonce = match *options {
             EncryptionOptions::AES_GCM { ref nonce } => Ok(nonce),
-            ref others => Err(unexpected_encryption_options_error!(AES_GCM_ZEROED_NONCE, others)),
+            ref others => Err(unexpected_encryption_options_error!(
+                AES_GCM_ZEROED_NONCE,
+                others
+            )),
         }?;
         // FIXME: Should we check the nonce length here or leave it to ring?
 
@@ -553,14 +598,14 @@ impl KeyManagementAlgorithm {
     }
 
     fn aes_gcm_decrypt<T: Serialize + DeserializeOwned>(
-        &self,
+        self,
         encrypted: &EncryptionResult,
         content_alg: ContentEncryptionAlgorithm,
         key: &jwk::JWK<T>,
-    ) -> Result<jwk::JWK<::Empty>, Error> {
+    ) -> Result<jwk::JWK<Empty>, Error> {
         use self::KeyManagementAlgorithm::*;
 
-        let algorithm = match *self {
+        let algorithm = match self {
             A128GCMKW => &aead::AES_128_GCM,
             A256GCMKW => &aead::AES_256_GCM,
             _ => Err(Error::UnsupportedOperation)?,
@@ -568,10 +613,10 @@ impl KeyManagementAlgorithm {
 
         let cek = aes_gcm_decrypt(algorithm, encrypted, key)?;
         Ok(jwk::JWK {
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 value: cek,
                 key_type: Default::default(),
-            },
+            }),
             common: jwk::CommonParameters {
                 public_key_use: Some(jwk::PublicKeyUse::Encryption),
                 algorithm: Some(Algorithm::ContentEncryption(content_alg)),
@@ -584,10 +629,10 @@ impl KeyManagementAlgorithm {
 
 impl ContentEncryptionAlgorithm {
     /// Convenience function to generate a new random key with the required length
-    pub fn generate_key(&self) -> Result<Vec<u8>, Error> {
+    pub fn generate_key(self) -> Result<Vec<u8>, Error> {
         use self::ContentEncryptionAlgorithm::*;
 
-        let length: usize = match *self {
+        let length: usize = match self {
             A128GCM => 128 / 8,
             A256GCM => 256 / 8,
             _ => Err(Error::UnsupportedOperation)?,
@@ -598,9 +643,9 @@ impl ContentEncryptionAlgorithm {
         Ok(key)
     }
 
-    /// Encrypt some payload with the provided algorith
+    /// Encrypt some payload with the provided algorithm
     pub fn encrypt<T: Serialize + DeserializeOwned>(
-        &self,
+        self,
         payload: &[u8],
         aad: &[u8],
         key: &jwk::JWK<T>,
@@ -608,30 +653,30 @@ impl ContentEncryptionAlgorithm {
     ) -> Result<EncryptionResult, Error> {
         use self::ContentEncryptionAlgorithm::*;
 
-        match *self {
+        match self {
             A128GCM | A192GCM | A256GCM => self.aes_gcm_encrypt(payload, aad, key, options),
             _ => Err(Error::UnsupportedOperation),
         }
     }
 
-    /// Decrypt some payload with the provided algorith,
+    /// Decrypt some payload with the provided algorithm
     pub fn decrypt<T: Serialize + DeserializeOwned>(
-        &self,
+        self,
         encrypted: &EncryptionResult,
         key: &jwk::JWK<T>,
     ) -> Result<Vec<u8>, Error> {
         use self::ContentEncryptionAlgorithm::*;
 
-        match *self {
+        match self {
             A128GCM | A192GCM | A256GCM => self.aes_gcm_decrypt(encrypted, key),
             _ => Err(Error::UnsupportedOperation),
         }
     }
 
     /// Generate a new random `EncryptionOptions` based on the algorithm
-    pub(crate) fn random_encryption_options(&self) -> Result<EncryptionOptions, Error> {
+    pub(crate) fn random_encryption_options(self) -> Result<EncryptionOptions, Error> {
         use self::ContentEncryptionAlgorithm::*;
-        match *self {
+        match self {
             A128GCM | A192GCM | A256GCM => Ok(EncryptionOptions::AES_GCM {
                 nonce: random_aes_gcm_nonce()?,
             }),
@@ -640,7 +685,7 @@ impl ContentEncryptionAlgorithm {
     }
 
     fn aes_gcm_encrypt<T: Serialize + DeserializeOwned>(
-        &self,
+        self,
         payload: &[u8],
         aad: &[u8],
         key: &jwk::JWK<T>,
@@ -648,7 +693,7 @@ impl ContentEncryptionAlgorithm {
     ) -> Result<EncryptionResult, Error> {
         use self::ContentEncryptionAlgorithm::*;
 
-        let algorithm = match *self {
+        let algorithm = match self {
             A128GCM => &aead::AES_128_GCM,
             A256GCM => &aead::AES_256_GCM,
             _ => Err(Error::UnsupportedOperation)?,
@@ -656,7 +701,10 @@ impl ContentEncryptionAlgorithm {
 
         let nonce = match *options {
             EncryptionOptions::AES_GCM { ref nonce } => Ok(nonce),
-            ref others => Err(unexpected_encryption_options_error!(AES_GCM_ZEROED_NONCE, others)),
+            ref others => Err(unexpected_encryption_options_error!(
+                AES_GCM_ZEROED_NONCE,
+                others
+            )),
         }?;
         // FIXME: Should we check the nonce length here or leave it to ring?
 
@@ -664,13 +712,13 @@ impl ContentEncryptionAlgorithm {
     }
 
     fn aes_gcm_decrypt<T: Serialize + DeserializeOwned>(
-        &self,
+        self,
         encrypted: &EncryptionResult,
         key: &jwk::JWK<T>,
     ) -> Result<Vec<u8>, Error> {
         use self::ContentEncryptionAlgorithm::*;
 
-        let algorithm = match *self {
+        let algorithm = match self {
             A128GCM => &aead::AES_128_GCM,
             A256GCM => &aead::AES_256_GCM,
             _ => Err(Error::UnsupportedOperation)?,
@@ -679,13 +727,11 @@ impl ContentEncryptionAlgorithm {
     }
 }
 
-/// Return a psuedo random number generator
+/// Return a pseudo random number generator
 pub(crate) fn rng() -> &'static SystemRandom {
     use std::ops::Deref;
 
-    lazy_static! {
-        static ref RANDOM: SystemRandom = SystemRandom::new();
-    }
+    static RANDOM: Lazy<SystemRandom> = Lazy::new(SystemRandom::new);
 
     RANDOM.deref()
 }
@@ -703,17 +749,21 @@ fn aes_gcm_encrypt<T: Serialize + DeserializeOwned>(
     // Also the nonce (or initialization vector) needs to be 96 bits
     assert_eq!(algorithm.nonce_len(), AES_GCM_NONCE_LENGTH);
 
-    let key = key.algorithm.octect_key()?;
-    let sealing_key = aead::SealingKey::new(algorithm, key)?;
+    let key = key.algorithm.octet_key()?;
+    let key = aead::UnboundKey::new(algorithm, key)?;
+    let sealing_key = aead::LessSafeKey::new(key);
 
     let mut in_out: Vec<u8> = payload.to_vec();
-    in_out.append(&mut vec![0; AES_GCM_TAG_SIZE]);
+    let tag = sealing_key.seal_in_place_separate_tag(
+        aead::Nonce::try_assume_unique_for_key(nonce)?,
+        aead::Aad::from(aad),
+        &mut in_out,
+    )?;
 
-    let size = aead::seal_in_place(&sealing_key, nonce, aad, &mut in_out, AES_GCM_TAG_SIZE)?;
     Ok(EncryptionResult {
         nonce: nonce.to_vec(),
-        encrypted: in_out[0..(size - AES_GCM_TAG_SIZE)].to_vec(),
-        tag: in_out[(size - AES_GCM_TAG_SIZE)..size].to_vec(),
+        encrypted: in_out,
+        tag: tag.as_ref().to_vec(),
         additional_data: aad.to_vec(),
     })
 }
@@ -729,17 +779,16 @@ fn aes_gcm_decrypt<T: Serialize + DeserializeOwned>(
     // Also the nonce (or initialization vector) needs to be 96 bits
     assert_eq!(algorithm.nonce_len(), AES_GCM_NONCE_LENGTH);
 
-    let key = key.algorithm.octect_key()?;
-    let opening_key = aead::OpeningKey::new(algorithm, key)?;
+    let key = key.algorithm.octet_key()?;
+    let key = aead::UnboundKey::new(algorithm, key)?;
+    let opening_key = aead::LessSafeKey::new(key);
 
     let mut in_out = encrypted.encrypted.to_vec();
     in_out.append(&mut encrypted.tag.to_vec());
 
-    let plaintext = aead::open_in_place(
-        &opening_key,
-        &encrypted.nonce,
-        &encrypted.additional_data,
-        0,
+    let plaintext = opening_key.open_in_place(
+        aead::Nonce::try_assume_unique_for_key(&encrypted.nonce)?,
+        aead::Aad::from(&encrypted.additional_data),
         &mut in_out,
     )?;
     Ok(plaintext.to_vec())
@@ -756,17 +805,21 @@ mod tests {
     use ring::constant_time::verify_slices_are_equal;
 
     use super::*;
-    use jwa;
-    use CompactPart;
+    use crate::CompactPart;
 
     #[test]
     fn sign_and_verify_none() {
         let expected_signature: Vec<u8> = vec![];
-        let actual_signature =
-            not_err!(SignatureAlgorithm::None.sign("payload".to_string().as_bytes(), &Secret::None,));
+        let actual_signature = not_err!(
+            SignatureAlgorithm::None.sign("payload".to_string().as_bytes(), &Secret::None,)
+        );
         assert_eq!(expected_signature, actual_signature);
 
-        not_err!(SignatureAlgorithm::None.verify(vec![].as_slice(), "payload".to_string().as_bytes(), &Secret::None));
+        not_err!(SignatureAlgorithm::None.verify(
+            vec![].as_slice(),
+            "payload".to_string().as_bytes(),
+            &Secret::None
+        ));
     }
 
     #[test]
@@ -774,9 +827,10 @@ mod tests {
         let expected_base64 = "uC_LeRrOxXhZuYm0MKgmSIzi5Hn9-SMmvQoug3WkK6Q";
         let expected_bytes: Vec<u8> = not_err!(CompactPart::from_base64(&expected_base64));
 
-        let actual_signature = not_err!(
-            SignatureAlgorithm::HS256.sign("payload".to_string().as_bytes(), &Secret::bytes_from_str("secret"),)
-        );
+        let actual_signature = not_err!(SignatureAlgorithm::HS256.sign(
+            "payload".to_string().as_bytes(),
+            &Secret::bytes_from_str("secret"),
+        ));
         assert_eq!(&*not_err!(actual_signature.to_base64()), expected_base64);
 
         not_err!(SignatureAlgorithm::HS256.verify(
@@ -795,27 +849,35 @@ mod tests {
     /// The base64 encoding from this command will be in `STANDARD` form and not URL_SAFE.
     #[test]
     fn sign_and_verify_rs256() {
-        let private_key = Secret::rsa_keypair_from_file("test/fixtures/rsa_private_key.der").unwrap();
+        let private_key =
+            Secret::rsa_keypair_from_file("test/fixtures/rsa_private_key.der").unwrap();
         let payload = "payload".to_string();
         let payload_bytes = payload.as_bytes();
         // This is standard base64
-        let expected_signature = "JIHqiBfUknrFPDLT0gxyoufD06S43ZqWN_PzQqHZqQ-met7kZmkSTYB_rUyotLMxlKkuXdnvKmWm\
-                                  dwGAHWEwDvb5392pCmAAtmUIl6LormxJptWYb2PoF5jmtX_lwV8y4RYIh54Ai51162VARQCKAsxL\
-                                  uH772MEChkcpjd31NWzaePWoi_IIk11iqy6uFWmbLLwzD_Vbpl2C6aHR3vQjkXZi05gA3zksjYAh\
-                                  j-m7GgBt0UFOE56A4USjhQwpb4g3NEamgp51_kZ2ULi4Aoo_KJC6ynIm_pR6rEzBgwZjlCUnE-6o\
-                                  5RPQZ8Oau03UDVH2EwZe-Q91LaWRvkKjGg5Tcw";
-        let expected_signature_bytes: Vec<u8> = not_err!(CompactPart::from_base64(&expected_signature));
+        let expected_signature =
+            "JIHqiBfUknrFPDLT0gxyoufD06S43ZqWN_PzQqHZqQ-met7kZmkSTYB_rUyotLMxlKkuXdnvKmWm\
+             dwGAHWEwDvb5392pCmAAtmUIl6LormxJptWYb2PoF5jmtX_lwV8y4RYIh54Ai51162VARQCKAsxL\
+             uH772MEChkcpjd31NWzaePWoi_IIk11iqy6uFWmbLLwzD_Vbpl2C6aHR3vQjkXZi05gA3zksjYAh\
+             j-m7GgBt0UFOE56A4USjhQwpb4g3NEamgp51_kZ2ULi4Aoo_KJC6ynIm_pR6rEzBgwZjlCUnE-6o\
+             5RPQZ8Oau03UDVH2EwZe-Q91LaWRvkKjGg5Tcw";
+        let expected_signature_bytes: Vec<u8> =
+            not_err!(CompactPart::from_base64(&expected_signature));
 
-        let actual_signature = not_err!(SignatureAlgorithm::RS256.sign(payload_bytes, &private_key));
+        let actual_signature =
+            not_err!(SignatureAlgorithm::RS256.sign(payload_bytes, &private_key));
         assert_eq!(&*not_err!(actual_signature.to_base64()), expected_signature);
 
         let public_key = Secret::public_key_from_file("test/fixtures/rsa_public_key.der").unwrap();
-        not_err!(SignatureAlgorithm::RS256.verify(expected_signature_bytes.as_slice(), payload_bytes, &public_key,));
+        not_err!(SignatureAlgorithm::RS256.verify(
+            expected_signature_bytes.as_slice(),
+            payload_bytes,
+            &public_key,
+        ));
     }
 
     #[test]
     fn sign_and_verify_rs256_key_params() {
-        use num::BigUint;
+        use num_bigint::BigUint;
         // There is no way in Ring right now to get these values from the key
         let params = Secret::RSAModulusExponent {
             n: BigUint::parse_bytes(
@@ -829,31 +891,60 @@ mod tests {
                                       7F422B4C66E8EB53FF5E6DC4D3C92952D8413E06E2D9EB1DF50D8224FF3BD\
                                       319FF5E4258D06C578B9527B",
                 16,
-            ).unwrap(),
+            )
+            .unwrap(),
             e: BigUint::from(65537u32),
         };
         let payload = "payload".to_string();
         let payload_bytes = payload.as_bytes();
-        let expected_signature = "JIHqiBfUknrFPDLT0gxyoufD06S43ZqWN_PzQqHZqQ-met7kZmkSTYB_rUyotLMxlKkuXdnvKmWm\
-                                  dwGAHWEwDvb5392pCmAAtmUIl6LormxJptWYb2PoF5jmtX_lwV8y4RYIh54Ai51162VARQCKAsxL\
-                                  uH772MEChkcpjd31NWzaePWoi_IIk11iqy6uFWmbLLwzD_Vbpl2C6aHR3vQjkXZi05gA3zksjYAh\
-                                  j-m7GgBt0UFOE56A4USjhQwpb4g3NEamgp51_kZ2ULi4Aoo_KJC6ynIm_pR6rEzBgwZjlCUnE-6o\
-                                  5RPQZ8Oau03UDVH2EwZe-Q91LaWRvkKjGg5Tcw";
-        let expected_signature_bytes: Vec<u8> = not_err!(CompactPart::from_base64(&expected_signature));
-        not_err!(SignatureAlgorithm::RS256.verify(expected_signature_bytes.as_slice(), payload_bytes, &params,));
+        let expected_signature =
+            "JIHqiBfUknrFPDLT0gxyoufD06S43ZqWN_PzQqHZqQ-met7kZmkSTYB_rUyotLMxlKkuXdnvKmWm\
+             dwGAHWEwDvb5392pCmAAtmUIl6LormxJptWYb2PoF5jmtX_lwV8y4RYIh54Ai51162VARQCKAsxL\
+             uH772MEChkcpjd31NWzaePWoi_IIk11iqy6uFWmbLLwzD_Vbpl2C6aHR3vQjkXZi05gA3zksjYAh\
+             j-m7GgBt0UFOE56A4USjhQwpb4g3NEamgp51_kZ2ULi4Aoo_KJC6ynIm_pR6rEzBgwZjlCUnE-6o\
+             5RPQZ8Oau03UDVH2EwZe-Q91LaWRvkKjGg5Tcw";
+        let expected_signature_bytes: Vec<u8> =
+            not_err!(CompactPart::from_base64(&expected_signature));
+        not_err!(SignatureAlgorithm::RS256.verify(
+            expected_signature_bytes.as_slice(),
+            payload_bytes,
+            &params,
+        ));
     }
 
     /// This signature is non-deterministic.
     #[test]
     fn sign_and_verify_ps256_round_trip() {
-        let private_key = Secret::rsa_keypair_from_file("test/fixtures/rsa_private_key.der").unwrap();
+        let private_key =
+            Secret::rsa_keypair_from_file("test/fixtures/rsa_private_key.der").unwrap();
         let payload = "payload".to_string();
         let payload_bytes = payload.as_bytes();
 
-        let actual_signature = not_err!(SignatureAlgorithm::PS256.sign(payload_bytes, &private_key));
+        let actual_signature =
+            not_err!(SignatureAlgorithm::PS256.sign(payload_bytes, &private_key));
 
         let public_key = Secret::public_key_from_file("test/fixtures/rsa_public_key.der").unwrap();
-        not_err!(SignatureAlgorithm::PS256.verify(actual_signature.as_slice(), payload_bytes, &public_key,));
+        not_err!(SignatureAlgorithm::PS256.verify(
+            actual_signature.as_slice(),
+            payload_bytes,
+            &public_key,
+        ));
+    }
+
+    /// This signature is non-deterministic.
+    #[test]
+    fn sign_and_verify_ps256_round_trip_with_keypair() {
+        let key = Secret::rsa_keypair_from_file("test/fixtures/rsa_private_key.der").unwrap();
+        let payload = "payload".to_string();
+        let payload_bytes = payload.as_bytes();
+
+        let actual_signature = not_err!(SignatureAlgorithm::PS256.sign(payload_bytes, &key));
+
+        not_err!(SignatureAlgorithm::PS256.verify(
+            actual_signature.as_slice(),
+            payload_bytes,
+            &key,
+        ));
     }
 
     /// To generate a (non-deterministic) signature:
@@ -870,28 +961,62 @@ mod tests {
 
         let payload = "payload".to_string();
         let payload_bytes = payload.as_bytes();
-        let signature = "TiMXtt3Wmv/a/tbLWuJPDlFYMfuKsD7U5lbBUn2mBu8DLMLj1EplEZNmkB8w65BgUijnu9hxmhwv\
-                         ET2k7RrsYamEst6BHZf20hIK1yE/YWaktbVmAZwUDdIpXYaZn8ukTsMT06CDrVk6RXF0EPMaSL33\
-                         tFNPZpz4/3pYQdxco/n6DpaR5206wsur/8H0FwoyiFKanhqLb1SgZqyc+SXRPepjKc28wzBnfWl4\
-                         mmlZcJ2xk8O2/t1Y1/m/4G7drBwOItNl7EadbMVCetYnc9EILv39hjcL9JvaA9q0M2RB75DIu8SF\
-                         9Kr/l+wzUJjWAHthgqSBpe15jLkpO8tvqR89fw==";
+        let signature =
+            "TiMXtt3Wmv/a/tbLWuJPDlFYMfuKsD7U5lbBUn2mBu8DLMLj1EplEZNmkB8w65BgUijnu9hxmhwv\
+             ET2k7RrsYamEst6BHZf20hIK1yE/YWaktbVmAZwUDdIpXYaZn8ukTsMT06CDrVk6RXF0EPMaSL33\
+             tFNPZpz4/3pYQdxco/n6DpaR5206wsur/8H0FwoyiFKanhqLb1SgZqyc+SXRPepjKc28wzBnfWl4\
+             mmlZcJ2xk8O2/t1Y1/m/4G7drBwOItNl7EadbMVCetYnc9EILv39hjcL9JvaA9q0M2RB75DIu8SF\
+             9Kr/l+wzUJjWAHthgqSBpe15jLkpO8tvqR89fw==";
         let signature_bytes: Vec<u8> = not_err!(BASE64.decode(signature.as_bytes()));
         let public_key = Secret::public_key_from_file("test/fixtures/rsa_public_key.der").unwrap();
-        not_err!(SignatureAlgorithm::PS256.verify(signature_bytes.as_slice(), payload_bytes, &public_key,));
+        not_err!(SignatureAlgorithm::PS256.verify(
+            signature_bytes.as_slice(),
+            payload_bytes,
+            &public_key,
+        ));
     }
 
     /// This signature is non-deterministic.
     #[test]
     fn sign_and_verify_es256_round_trip() {
-        let private_key =
-            Secret::ecdsa_keypair_from_file(SignatureAlgorithm::ES256, "test/fixtures/ecdsa_private_key.p8").unwrap();
+        let private_key = Secret::ecdsa_keypair_from_file(
+            SignatureAlgorithm::ES256,
+            "test/fixtures/ecdsa_private_key.p8",
+        )
+        .unwrap();
         let payload = "payload".to_string();
         let payload_bytes = payload.as_bytes();
 
-        let actual_signature = not_err!(SignatureAlgorithm::ES256.sign(payload_bytes, &private_key));
+        let actual_signature =
+            not_err!(SignatureAlgorithm::ES256.sign(payload_bytes, &private_key));
 
-        let public_key = Secret::public_key_from_file("test/fixtures/ecdsa_public_key.der").unwrap();
-        not_err!(SignatureAlgorithm::ES256.verify(actual_signature.as_slice(), payload_bytes, &public_key,));
+        let public_key =
+            Secret::public_key_from_file("test/fixtures/ecdsa_public_key.der").unwrap();
+        not_err!(SignatureAlgorithm::ES256.verify(
+            actual_signature.as_slice(),
+            payload_bytes,
+            &public_key,
+        ));
+    }
+
+    /// This signature is non-deterministic.
+    #[test]
+    fn sign_and_verify_es256_round_trip_with_keypair() {
+        let key = Secret::ecdsa_keypair_from_file(
+            SignatureAlgorithm::ES256,
+            "test/fixtures/ecdsa_private_key.p8",
+        )
+        .unwrap();
+        let payload = "payload".to_string();
+        let payload_bytes = payload.as_bytes();
+
+        let actual_signature = not_err!(SignatureAlgorithm::ES256.sign(payload_bytes, &key));
+
+        not_err!(SignatureAlgorithm::ES256.verify(
+            actual_signature.as_slice(),
+            payload_bytes,
+            &key,
+        ));
     }
 
     /// Test case from https://github.com/briansmith/ring/blob/a13b8e2/src/ec/suite_b/ecdsa_verify_fixed_tests.txt
@@ -906,7 +1031,11 @@ mod tests {
         let signature = "341F6779B75E98BB42E01095DD48356CBF9002DC704AC8BD2A8240B88D3796C6555843B1B\
                          4E264FE6FFE6E2B705A376C05C09404303FFE5D2711F3E3B3A010A1";
         let signature_bytes: Vec<u8> = not_err!(HEXUPPER.decode(signature.as_bytes()));
-        not_err!(SignatureAlgorithm::ES256.verify(signature_bytes.as_slice(), &payload_bytes, &public_key,));
+        not_err!(SignatureAlgorithm::ES256.verify(
+            signature_bytes.as_slice(),
+            &payload_bytes,
+            &public_key,
+        ));
     }
 
     /// Test case from https://github.com/briansmith/ring/blob/a13b8e2/src/ec/suite_b/ecdsa_verify_fixed_tests.txt
@@ -923,7 +1052,11 @@ mod tests {
                          3903F58B44148F25142EEF8183475EC1F1392F3D6838ABC0C01724709C446888BED7F2CE4\
                          642C6839DC18044A2A6AB9DDC960BFAC79F6988E62D452";
         let signature_bytes: Vec<u8> = not_err!(HEXUPPER.decode(signature.as_bytes()));
-        not_err!(SignatureAlgorithm::ES384.verify(signature_bytes.as_slice(), &payload_bytes, &public_key,));
+        not_err!(SignatureAlgorithm::ES384.verify(
+            signature_bytes.as_slice(),
+            &payload_bytes,
+            &public_key,
+        ));
     }
 
     #[test]
@@ -932,7 +1065,7 @@ mod tests {
         let payload: Vec<u8> = vec![];
         let signature: Vec<u8> = vec![];
         let public_key = Secret::PublicKey(vec![]);
-        let _ = SignatureAlgorithm::ES512
+        SignatureAlgorithm::ES512
             .verify(signature.as_slice(), payload.as_slice(), &public_key)
             .unwrap();
     }
@@ -942,8 +1075,12 @@ mod tests {
     fn invalid_none() {
         let invalid_signature = "broken".to_string();
         let signature_bytes = invalid_signature.as_bytes();
-        let _ = SignatureAlgorithm::None
-            .verify(signature_bytes, "payload".to_string().as_bytes(), &Secret::None)
+        SignatureAlgorithm::None
+            .verify(
+                signature_bytes,
+                "payload".to_string().as_bytes(),
+                &Secret::None,
+            )
             .unwrap();
     }
 
@@ -952,12 +1089,13 @@ mod tests {
     fn invalid_hs256() {
         let invalid_signature = "broken".to_string();
         let signature_bytes = invalid_signature.as_bytes();
-        let _ = SignatureAlgorithm::HS256
+        SignatureAlgorithm::HS256
             .verify(
                 signature_bytes,
                 "payload".to_string().as_bytes(),
                 &Secret::Bytes("secret".to_string().into_bytes()),
-            ).unwrap();
+            )
+            .unwrap();
     }
 
     #[test]
@@ -966,8 +1104,12 @@ mod tests {
         let public_key = Secret::public_key_from_file("test/fixtures/rsa_public_key.der").unwrap();
         let invalid_signature = "broken".to_string();
         let signature_bytes = invalid_signature.as_bytes();
-        let _ = SignatureAlgorithm::RS256
-            .verify(signature_bytes, "payload".to_string().as_bytes(), &public_key)
+        SignatureAlgorithm::RS256
+            .verify(
+                signature_bytes,
+                "payload".to_string().as_bytes(),
+                &public_key,
+            )
             .unwrap();
     }
 
@@ -977,8 +1119,12 @@ mod tests {
         let public_key = Secret::public_key_from_file("test/fixtures/rsa_public_key.der").unwrap();
         let invalid_signature = "broken".to_string();
         let signature_bytes = invalid_signature.as_bytes();
-        let _ = SignatureAlgorithm::PS256
-            .verify(signature_bytes, "payload".to_string().as_bytes(), &public_key)
+        SignatureAlgorithm::PS256
+            .verify(
+                signature_bytes,
+                "payload".to_string().as_bytes(),
+                &public_key,
+            )
             .unwrap();
     }
 
@@ -988,8 +1134,12 @@ mod tests {
         let public_key = Secret::public_key_from_file("test/fixtures/rsa_public_key.der").unwrap();
         let invalid_signature = "broken".to_string();
         let signature_bytes = invalid_signature.as_bytes();
-        let _ = SignatureAlgorithm::ES256
-            .verify(signature_bytes, "payload".to_string().as_bytes(), &public_key)
+        SignatureAlgorithm::ES256
+            .verify(
+                signature_bytes,
+                "payload".to_string().as_bytes(),
+                &public_key,
+            )
             .unwrap();
     }
 
@@ -1001,25 +1151,52 @@ mod tests {
     }
 
     #[test]
+    fn aes_gcm_128_encryption_round_trip_fixed_key_nonce() {
+        const PAYLOAD: &str = "这个世界值得我们奋战！";
+        let key: Vec<u8> = vec![0; 128 / 8];
+
+        let key = jwk::JWK::<Empty> {
+            common: Default::default(),
+            additional: Default::default(),
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
+                key_type: Default::default(),
+                value: key,
+            }),
+        };
+
+        let encrypted = not_err!(aes_gcm_encrypt(
+            &aead::AES_128_GCM,
+            PAYLOAD.as_bytes(),
+            &[0; AES_GCM_NONCE_LENGTH],
+            &[],
+            &key,
+        ));
+        let decrypted = not_err!(aes_gcm_decrypt(&aead::AES_128_GCM, &encrypted, &key));
+
+        let payload = not_err!(String::from_utf8(decrypted));
+        assert_eq!(payload, PAYLOAD);
+    }
+
+    #[test]
     fn aes_gcm_128_encryption_round_trip() {
-        const PAYLOAD: &'static str = "这个世界值得我们奋战！";
+        const PAYLOAD: &str = "这个世界值得我们奋战！";
         let mut key: Vec<u8> = vec![0; 128 / 8];
         not_err!(rng().fill(&mut key));
 
-        let key = jwk::JWK::<::Empty> {
+        let key = jwk::JWK::<Empty> {
             common: Default::default(),
             additional: Default::default(),
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 key_type: Default::default(),
                 value: key,
-            },
+            }),
         };
 
         let encrypted = not_err!(aes_gcm_encrypt(
             &aead::AES_128_GCM,
             PAYLOAD.as_bytes(),
             &random_aes_gcm_nonce().unwrap(),
-            &vec![],
+            &[],
             &key,
         ));
         let decrypted = not_err!(aes_gcm_decrypt(&aead::AES_128_GCM, &encrypted, &key));
@@ -1030,24 +1207,51 @@ mod tests {
 
     #[test]
     fn aes_gcm_256_encryption_round_trip() {
-        const PAYLOAD: &'static str = "这个世界值得我们奋战！";
+        const PAYLOAD: &str = "这个世界值得我们奋战！";
         let mut key: Vec<u8> = vec![0; 256 / 8];
         not_err!(rng().fill(&mut key));
 
-        let key = jwk::JWK::<::Empty> {
+        let key = jwk::JWK::<Empty> {
             common: Default::default(),
             additional: Default::default(),
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 key_type: Default::default(),
                 value: key,
-            },
+            }),
         };
 
         let encrypted = not_err!(aes_gcm_encrypt(
             &aead::AES_256_GCM,
             PAYLOAD.as_bytes(),
             &random_aes_gcm_nonce().unwrap(),
-            &vec![],
+            &[],
+            &key,
+        ));
+        let decrypted = not_err!(aes_gcm_decrypt(&aead::AES_256_GCM, &encrypted, &key));
+
+        let payload = not_err!(String::from_utf8(decrypted));
+        assert_eq!(payload, PAYLOAD);
+    }
+
+    #[test]
+    fn aes_gcm_256_encryption_round_trip_fixed_key_nonce() {
+        const PAYLOAD: &str = "这个世界值得我们奋战！";
+        let key: Vec<u8> = vec![0; 256 / 8];
+
+        let key = jwk::JWK::<Empty> {
+            common: Default::default(),
+            additional: Default::default(),
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
+                key_type: Default::default(),
+                value: key,
+            }),
+        };
+
+        let encrypted = not_err!(aes_gcm_encrypt(
+            &aead::AES_256_GCM,
+            PAYLOAD.as_bytes(),
+            &[0; AES_GCM_NONCE_LENGTH],
+            &[],
             &key,
         ));
         let decrypted = not_err!(aes_gcm_decrypt(&aead::AES_256_GCM, &encrypted, &key));
@@ -1062,19 +1266,21 @@ mod tests {
         let mut key: Vec<u8> = vec![0; 256 / 8];
         not_err!(rng().fill(&mut key));
 
-        let key = jwk::JWK::<::Empty> {
+        let key = jwk::JWK::<Empty> {
             common: Default::default(),
             additional: Default::default(),
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 key_type: Default::default(),
                 value: key,
-            },
+            }),
         };
 
         let cek_alg = KeyManagementAlgorithm::DirectSymmetricKey;
-        let cek = not_err!(cek_alg.cek(jwa::ContentEncryptionAlgorithm::A256GCM, &key));
+        let cek = not_err!(cek_alg.cek(ContentEncryptionAlgorithm::A256GCM, &key));
 
-        assert!(verify_slices_are_equal(cek.octect_key().unwrap(), key.octect_key().unwrap()).is_ok());
+        assert!(
+            verify_slices_are_equal(cek.octet_key().unwrap(), key.octet_key().unwrap()).is_ok()
+        );
     }
 
     /// `KeyManagementAlgorithm::A128GCMKW` returns a random key with the right length when CEK is requested
@@ -1083,23 +1289,27 @@ mod tests {
         let mut key: Vec<u8> = vec![0; 128 / 8];
         not_err!(rng().fill(&mut key));
 
-        let key = jwk::JWK::<::Empty> {
+        let key = jwk::JWK::<Empty> {
             common: Default::default(),
             additional: Default::default(),
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 key_type: Default::default(),
                 value: key,
-            },
+            }),
         };
 
         let cek_alg = KeyManagementAlgorithm::A128GCMKW;
-        let cek = not_err!(cek_alg.cek(jwa::ContentEncryptionAlgorithm::A128GCM, &key));
-        assert_eq!(cek.octect_key().unwrap().len(), 128 / 8);
-        assert!(verify_slices_are_equal(cek.octect_key().unwrap(), key.octect_key().unwrap()).is_err());
+        let cek = not_err!(cek_alg.cek(ContentEncryptionAlgorithm::A128GCM, &key));
+        assert_eq!(cek.octet_key().unwrap().len(), 128 / 8);
+        assert!(
+            verify_slices_are_equal(cek.octet_key().unwrap(), key.octet_key().unwrap()).is_err()
+        );
 
-        let cek = not_err!(cek_alg.cek(jwa::ContentEncryptionAlgorithm::A256GCM, &key));
-        assert_eq!(cek.octect_key().unwrap().len(), 256 / 8);
-        assert!(verify_slices_are_equal(cek.octect_key().unwrap(), key.octect_key().unwrap()).is_err());
+        let cek = not_err!(cek_alg.cek(ContentEncryptionAlgorithm::A256GCM, &key));
+        assert_eq!(cek.octet_key().unwrap().len(), 256 / 8);
+        assert!(
+            verify_slices_are_equal(cek.octet_key().unwrap(), key.octet_key().unwrap()).is_err()
+        );
     }
 
     /// `KeyManagementAlgorithm::A256GCMKW` returns a random key with the right length when CEK is requested
@@ -1108,23 +1318,27 @@ mod tests {
         let mut key: Vec<u8> = vec![0; 256 / 8];
         not_err!(rng().fill(&mut key));
 
-        let key = jwk::JWK::<::Empty> {
+        let key = jwk::JWK::<Empty> {
             common: Default::default(),
             additional: Default::default(),
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 key_type: Default::default(),
                 value: key,
-            },
+            }),
         };
 
         let cek_alg = KeyManagementAlgorithm::A256GCMKW;
-        let cek = not_err!(cek_alg.cek(jwa::ContentEncryptionAlgorithm::A128GCM, &key));
-        assert_eq!(cek.octect_key().unwrap().len(), 128 / 8);
-        assert!(verify_slices_are_equal(cek.octect_key().unwrap(), key.octect_key().unwrap()).is_err());
+        let cek = not_err!(cek_alg.cek(ContentEncryptionAlgorithm::A128GCM, &key));
+        assert_eq!(cek.octet_key().unwrap().len(), 128 / 8);
+        assert!(
+            verify_slices_are_equal(cek.octet_key().unwrap(), key.octet_key().unwrap()).is_err()
+        );
 
-        let cek = not_err!(cek_alg.cek(jwa::ContentEncryptionAlgorithm::A256GCM, &key));
-        assert_eq!(cek.octect_key().unwrap().len(), 256 / 8);
-        assert!(verify_slices_are_equal(cek.octect_key().unwrap(), key.octect_key().unwrap()).is_err());
+        let cek = not_err!(cek_alg.cek(ContentEncryptionAlgorithm::A256GCM, &key));
+        assert_eq!(cek.octet_key().unwrap().len(), 256 / 8);
+        assert!(
+            verify_slices_are_equal(cek.octet_key().unwrap(), key.octet_key().unwrap()).is_err()
+        );
     }
 
     #[test]
@@ -1132,13 +1346,13 @@ mod tests {
         let mut key: Vec<u8> = vec![0; 128 / 8];
         not_err!(rng().fill(&mut key));
 
-        let key = jwk::JWK::<::Empty> {
+        let key = jwk::JWK::<Empty> {
             common: Default::default(),
             additional: Default::default(),
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 key_type: Default::default(),
                 value: key,
-            },
+            }),
         };
 
         let options = EncryptionOptions::AES_GCM {
@@ -1146,13 +1360,17 @@ mod tests {
         };
 
         let cek_alg = KeyManagementAlgorithm::A128GCMKW;
-        let enc_alg = jwa::ContentEncryptionAlgorithm::A128GCM; // determines the CEK
+        let enc_alg = ContentEncryptionAlgorithm::A128GCM; // determines the CEK
         let cek = not_err!(cek_alg.cek(enc_alg, &key));
 
-        let encrypted_cek = not_err!(cek_alg.wrap_key(cek.octect_key().unwrap(), &key, &options));
+        let encrypted_cek = not_err!(cek_alg.wrap_key(cek.octet_key().unwrap(), &key, &options));
         let decrypted_cek = not_err!(cek_alg.unwrap_key(&encrypted_cek, enc_alg, &key));
 
-        assert!(verify_slices_are_equal(cek.octect_key().unwrap(), decrypted_cek.octect_key().unwrap(),).is_ok());
+        assert!(verify_slices_are_equal(
+            cek.octet_key().unwrap(),
+            decrypted_cek.octet_key().unwrap(),
+        )
+        .is_ok());
     }
 
     #[test]
@@ -1160,13 +1378,13 @@ mod tests {
         let mut key: Vec<u8> = vec![0; 256 / 8];
         not_err!(rng().fill(&mut key));
 
-        let key = jwk::JWK::<::Empty> {
+        let key = jwk::JWK::<Empty> {
             common: Default::default(),
             additional: Default::default(),
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 key_type: Default::default(),
                 value: key,
-            },
+            }),
         };
 
         let options = EncryptionOptions::AES_GCM {
@@ -1174,19 +1392,23 @@ mod tests {
         };
 
         let cek_alg = KeyManagementAlgorithm::A256GCMKW;
-        let enc_alg = jwa::ContentEncryptionAlgorithm::A128GCM; // determines the CEK
+        let enc_alg = ContentEncryptionAlgorithm::A128GCM; // determines the CEK
         let cek = not_err!(cek_alg.cek(enc_alg, &key));
 
-        let encrypted_cek = not_err!(cek_alg.wrap_key(cek.octect_key().unwrap(), &key, &options));
+        let encrypted_cek = not_err!(cek_alg.wrap_key(cek.octet_key().unwrap(), &key, &options));
         let decrypted_cek = not_err!(cek_alg.unwrap_key(&encrypted_cek, enc_alg, &key));
 
-        assert!(verify_slices_are_equal(cek.octect_key().unwrap(), decrypted_cek.octect_key().unwrap(),).is_ok());
+        assert!(verify_slices_are_equal(
+            cek.octet_key().unwrap(),
+            decrypted_cek.octet_key().unwrap(),
+        )
+        .is_ok());
     }
 
     /// `ContentEncryptionAlgorithm::A128GCM` generates CEK of the right length
     #[test]
     fn aes128gcm_key_length() {
-        let enc_alg = jwa::ContentEncryptionAlgorithm::A128GCM;
+        let enc_alg = ContentEncryptionAlgorithm::A128GCM;
         let cek = not_err!(enc_alg.generate_key());
         assert_eq!(cek.len(), 128 / 8);
     }
@@ -1194,7 +1416,7 @@ mod tests {
     /// `ContentEncryptionAlgorithm::A256GCM` generates CEK of the right length
     #[test]
     fn aes256gcm_key_length() {
-        let enc_alg = jwa::ContentEncryptionAlgorithm::A256GCM;
+        let enc_alg = ContentEncryptionAlgorithm::A256GCM;
         let cek = not_err!(enc_alg.generate_key());
         assert_eq!(cek.len(), 256 / 8);
     }
@@ -1204,13 +1426,13 @@ mod tests {
         let mut key: Vec<u8> = vec![0; 128 / 8];
         not_err!(rng().fill(&mut key));
 
-        let key = jwk::JWK::<::Empty> {
+        let key = jwk::JWK::<Empty> {
             common: Default::default(),
             additional: Default::default(),
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 key_type: Default::default(),
                 value: key,
-            },
+            }),
         };
 
         let options = EncryptionOptions::AES_GCM {
@@ -1219,8 +1441,9 @@ mod tests {
 
         let payload = "狼よ、我が敵を食らえ！";
         let aad = "My servants never die!";
-        let enc_alg = jwa::ContentEncryptionAlgorithm::A128GCM;
-        let encrypted_payload = not_err!(enc_alg.encrypt(payload.as_bytes(), aad.as_bytes(), &key, &options,));
+        let enc_alg = ContentEncryptionAlgorithm::A128GCM;
+        let encrypted_payload =
+            not_err!(enc_alg.encrypt(payload.as_bytes(), aad.as_bytes(), &key, &options,));
 
         let decrypted_payload = not_err!(enc_alg.decrypt(&encrypted_payload, &key));
         assert!(verify_slices_are_equal(payload.as_bytes(), &decrypted_payload).is_ok());
@@ -1231,13 +1454,13 @@ mod tests {
         let mut key: Vec<u8> = vec![0; 256 / 8];
         not_err!(rng().fill(&mut key));
 
-        let key = jwk::JWK::<::Empty> {
+        let key = jwk::JWK::<Empty> {
             common: Default::default(),
             additional: Default::default(),
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 key_type: Default::default(),
                 value: key,
-            },
+            }),
         };
 
         let options = EncryptionOptions::AES_GCM {
@@ -1246,8 +1469,9 @@ mod tests {
 
         let payload = "狼よ、我が敵を食らえ！";
         let aad = "My servants never die!";
-        let enc_alg = jwa::ContentEncryptionAlgorithm::A256GCM;
-        let encrypted_payload = not_err!(enc_alg.encrypt(payload.as_bytes(), aad.as_bytes(), &key, &options,));
+        let enc_alg = ContentEncryptionAlgorithm::A256GCM;
+        let encrypted_payload =
+            not_err!(enc_alg.encrypt(payload.as_bytes(), aad.as_bytes(), &key, &options,));
 
         let decrypted_payload = not_err!(enc_alg.decrypt(&encrypted_payload, &key));
         assert!(verify_slices_are_equal(payload.as_bytes(), &decrypted_payload).is_ok());

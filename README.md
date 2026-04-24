@@ -6,7 +6,7 @@
 [![Documentation](https://docs.rs/biscuit/badge.svg)](https://docs.rs/biscuit)
 [![dependency status](https://deps.rs/repo/github/lawliet89/biscuit/status.svg)](https://deps.rs/repo/github/lawliet89/biscuit)
 
-- Documentation:  [stable](https://docs.rs/biscuit/) | [master branch](https://lawliet89.github.io/biscuit)
+- Documentation:  [stable](https://docs.rs/biscuit/)
 - Changelog: [Link](https://github.com/lawliet89/biscuit/blob/master/CHANGELOG.md)
 
 A library to work with Javascript Object Signing and Encryption(JOSE),
@@ -19,7 +19,7 @@ This was based off [`Keats/rust-jwt`](https://github.com/Keats/rust-jwt).
 Add the following to Cargo.toml:
 
 ```toml
-biscuit = "0.1.0"
+biscuit = "0.8.0"
 ```
 
 To use the latest `master` branch, for example:

@@ -1,6 +1,6 @@
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use serde_json;
+
 use std::fmt::Debug;
 
 macro_rules! not_err {
@@ -8,23 +8,6 @@ macro_rules! not_err {
         match $e {
             Ok(e) => e,
             Err(e) => panic!("{} failed with {}", stringify!($e), e),
-        }
-    };
-}
-
-macro_rules! assert_matches {
-    ($e:expr, $p:pat) => {
-        assert_matches!($e, $p, ())
-    };
-    ($e:expr, $p:pat, $f:expr) => {
-        match $e {
-            $p => $f,
-            e @ _ => panic!(
-                "{}: Expected pattern {} \ndoes not match {:?}",
-                stringify!($e),
-                stringify!($p),
-                e
-            ),
         }
     };
 }
@@ -40,7 +23,7 @@ where
     let deserialized: T = not_err!(serde_json::from_str(&serialized));
     assert_eq!(value, &deserialized);
 
-    if let Some(ref expected_json) = expected_json {
+    if let Some(expected_json) = expected_json {
         let deserialized: T = not_err!(serde_json::from_str(expected_json));
         assert_eq!(value, &deserialized);
     }

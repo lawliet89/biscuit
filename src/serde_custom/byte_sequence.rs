@@ -24,7 +24,7 @@ where
     impl<'de> de::Visitor<'de> for BytesVisitor {
         type Value = Vec<u8>;
 
-        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("a URL safe base64 encoding of a byte sequence")
         }
 
@@ -32,7 +32,9 @@ where
         where
             E: de::Error,
         {
-            let bytes = BASE64URL_NOPAD.decode(value.as_bytes()).map_err(E::custom)?;
+            let bytes = BASE64URL_NOPAD
+                .decode(value.as_bytes())
+                .map_err(E::custom)?;
             Ok(bytes)
         }
     }
@@ -40,8 +42,24 @@ where
     deserializer.deserialize_str(BytesVisitor)
 }
 
+pub struct Wrapper<'a>(&'a [u8]);
+
+pub fn wrap(data: &[u8]) -> Wrapper<'_> {
+    Wrapper(data)
+}
+
+impl<'a> serde::Serialize for Wrapper<'a> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serialize(self.0, serializer)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use serde::{Deserialize, Serialize};
     use serde_test::{assert_tokens, Token};
 
     #[derive(Serialize, Deserialize, Eq, PartialEq, Debug)]

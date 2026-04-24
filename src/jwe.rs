@@ -5,15 +5,17 @@
 //! you will want to look at the  [`Compact`](enum.Compact.html) enum.
 use std::fmt;
 
+use data_encoding::BASE64URL_NOPAD;
+
 use serde::de::{self, DeserializeOwned};
 use serde::{self, Deserialize, Deserializer, Serialize, Serializer};
-use serde_json;
 
-use errors::{DecodeError, Error, ValidationError};
-use jwa::{self, ContentEncryptionAlgorithm, EncryptionOptions, EncryptionResult, KeyManagementAlgorithm};
-use jwk;
-use serde_custom;
-use {CompactJson, CompactPart, Empty};
+use crate::errors::{DecodeError, Error, ValidationError};
+use crate::jwa::{
+    self, ContentEncryptionAlgorithm, EncryptionOptions, EncryptionResult, KeyManagementAlgorithm,
+};
+use crate::jwk;
+use crate::{CompactJson, CompactPart, Empty};
 
 #[derive(Debug, Eq, PartialEq, Clone)]
 /// Compression algorithm applied to plaintext before encryption.
@@ -47,7 +49,7 @@ impl<'de> Deserialize<'de> for CompressionAlgorithm {
         impl<'de> de::Visitor<'de> for CompressionAlgorithmVisitor {
             type Value = CompressionAlgorithm;
 
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 write!(formatter, "a string")
             }
 
@@ -167,23 +169,18 @@ pub struct CekAlgorithmHeader {
 }
 
 /// JWE Header, consisting of the registered fields and other custom fields
-#[derive(Debug, Eq, PartialEq, Clone, Default)]
+#[derive(Debug, Eq, PartialEq, Clone, Default, Serialize, Deserialize)]
 pub struct Header<T> {
     /// Registered header fields
+    #[serde(flatten)]
     pub registered: RegisteredHeader,
     /// Key management algorithm specific headers
+    #[serde(flatten)]
     pub cek_algorithm: CekAlgorithmHeader,
     /// Private header fields
+    #[serde(flatten)]
     pub private: T,
 }
-
-impl_flatten_serde_generic!(
-    Header<T>,
-    serde_custom::flatten::DuplicateKeysBehaviour::RaiseError,
-    registered,
-    cek_algorithm,
-    private
-);
 
 impl<T: Serialize + DeserializeOwned> CompactJson for Header<T> {}
 
@@ -203,8 +200,8 @@ impl<T: Serialize + DeserializeOwned> Header<T> {
     fn extract_cek_encryption_result(&mut self, encrypted_payload: &[u8]) -> EncryptionResult {
         let result = EncryptionResult {
             encrypted: encrypted_payload.to_vec(),
-            nonce: self.cek_algorithm.nonce.clone().unwrap_or_else(|| vec![]),
-            tag: self.cek_algorithm.tag.clone().unwrap_or_else(|| vec![]),
+            nonce: self.cek_algorithm.nonce.clone().unwrap_or_default(),
+            tag: self.cek_algorithm.tag.clone().unwrap_or_default(),
             ..Default::default()
         };
 
@@ -217,7 +214,7 @@ impl Header<Empty> {
     /// Convenience function to create a header with only registered headers
     pub fn from_registered_header(registered: RegisteredHeader) -> Self {
         Self {
-            registered: registered,
+            registered,
             ..Default::default()
         }
     }
@@ -247,9 +244,6 @@ impl From<RegisteredHeader> for Header<Empty> {
 ///
 /// ## Encrypting a string payload with A256GCMKW and A256GCM
 /// ```
-/// extern crate biscuit;
-/// extern crate num;
-///
 /// use std::str;
 /// use biscuit::Empty;
 /// use biscuit::jwk::JWK;
@@ -260,7 +254,7 @@ impl From<RegisteredHeader> for Header<Empty> {
 /// # fn main() {
 /// let payload = "The true sign of intelligence is not knowledge but imagination.";
 /// // You would usually have your own AES key for this, but we will use a zeroed key as an example
-/// let key: JWK<Empty> = JWK::new_octect_key(&vec![0; 256 / 8], Default::default());
+/// let key: JWK<Empty> = JWK::new_octet_key(&vec![0; 256 / 8], Default::default());
 ///
 /// // Construct the JWE
 /// let jwe = jwe::Compact::new_decrypted(
@@ -275,7 +269,7 @@ impl From<RegisteredHeader> for Header<Empty> {
 /// // We need to create an `EncryptionOptions` with a nonce for AES GCM encryption.
 /// // You must take care NOT to reuse the nonce. You can simply treat the nonce as a 96 bit
 /// // counter that is incremented after every use
-/// let mut nonce_counter = num::BigUint::from_bytes_le(&vec![0; 96 / 8]);
+/// let mut nonce_counter = num_bigint::BigUint::from_bytes_le(&vec![0; 96 / 8]);
 /// // Make sure it's no more than 96 bits!
 /// assert!(nonce_counter.bits() <= 96);
 /// let mut nonce_bytes = nonce_counter.to_bytes_le();
@@ -317,7 +311,7 @@ pub enum Compact<T, H> {
         payload: T,
     },
     /// Encrypted JWT. Use this form to send to your clients
-    Encrypted(::Compact),
+    Encrypted(crate::Compact),
 }
 
 impl<T, H> Compact<T, H>
@@ -327,15 +321,12 @@ where
 {
     /// Create a new encrypted JWE
     pub fn new_decrypted(header: Header<H>, payload: T) -> Self {
-        Compact::Decrypted {
-            header: header,
-            payload: payload,
-        }
+        Compact::Decrypted { header, payload }
     }
 
     /// Create a new encrypted JWE
     pub fn new_encrypted(token: &str) -> Self {
-        Compact::Encrypted(::Compact::decode(token))
+        Compact::Encrypted(crate::Compact::decode(token))
     }
 
     /// Consumes self and encrypt it. If the token is already encrypted, this is a no-op.
@@ -383,15 +374,21 @@ where
                 use std::borrow::Cow;
 
                 // Resolve encryption option
-                let (key_option, content_option): (_, Cow<_>) = match header.registered.cek_algorithm {
-                    KeyManagementAlgorithm::DirectSymmetricKey => {
-                        (jwa::NONE_ENCRYPTION_OPTIONS, Cow::Borrowed(options))
-                    }
-                    _ => (
-                        options,
-                        Cow::Owned(header.registered.enc_algorithm.random_encryption_options()?),
-                    ),
-                };
+                let (key_option, content_option): (_, Cow<'_, _>) =
+                    match header.registered.cek_algorithm {
+                        KeyManagementAlgorithm::DirectSymmetricKey => {
+                            (jwa::NONE_ENCRYPTION_OPTIONS, Cow::Borrowed(options))
+                        }
+                        _ => (
+                            options,
+                            Cow::Owned(
+                                header
+                                    .registered
+                                    .enc_algorithm
+                                    .random_encryption_options()?,
+                            ),
+                        ),
+                    };
 
                 // RFC 7516 Section 5.1 describes the steps involved in encryption.
                 // From steps 1 to 8, we will first determine the CEK, and then encrypt the CEK.
@@ -399,11 +396,11 @@ where
                     .registered
                     .cek_algorithm
                     .cek(header.registered.enc_algorithm, key)?;
-                let encrypted_cek =
-                    header
-                        .registered
-                        .cek_algorithm
-                        .wrap_key(cek.algorithm.octect_key()?, key, key_option)?;
+                let encrypted_cek = header.registered.cek_algorithm.wrap_key(
+                    cek.algorithm.octet_key()?,
+                    key,
+                    key_option,
+                )?;
                 // Update header
                 let mut header = header.clone();
                 header.update_cek_algorithm(&encrypted_cek);
@@ -419,15 +416,17 @@ where
 
                 // Steps 12 to 14 involves the calculation of `Additional Authenticated Data` for encryption. In
                 // our compact example, our header is the AAD.
+                let encoded_protected_header = BASE64URL_NOPAD.encode(&header.to_bytes()?);
                 // Step 15 involves the actual encryption.
-                let encrypted_payload =
-                    header
-                        .registered
-                        .enc_algorithm
-                        .encrypt(&payload, &header.to_bytes()?, &cek, &content_option)?;
+                let encrypted_payload = header.registered.enc_algorithm.encrypt(
+                    &payload,
+                    encoded_protected_header.as_bytes(),
+                    &cek,
+                    &content_option,
+                )?;
 
                 // Finally create the JWE
-                let mut compact = ::Compact::with_capacity(5);
+                let mut compact = crate::Compact::with_capacity(5);
                 compact.push(&header)?;
                 compact.push(&encrypted_cek.encrypted)?;
                 compact.push(&encrypted_payload.nonce)?;
@@ -478,8 +477,12 @@ where
                 let tag: Vec<u8> = encrypted.part(4)?;
 
                 // Verify that the algorithms are expected
-                if header.registered.cek_algorithm != cek_alg || header.registered.enc_algorithm != enc_alg {
-                    Err(Error::ValidationError(ValidationError::WrongAlgorithmHeader))?;
+                if header.registered.cek_algorithm != cek_alg
+                    || header.registered.enc_algorithm != enc_alg
+                {
+                    Err(Error::ValidationError(
+                        ValidationError::WrongAlgorithmHeader,
+                    ))?;
                 }
 
                 // TODO: Steps 4-5 not implemented at the moment.
@@ -493,11 +496,13 @@ where
                 )?;
 
                 // Build encryption result as per steps 14-15
+                let protected_header: Vec<u8> = encrypted.part(0)?;
+                let encoded_protected_header = BASE64URL_NOPAD.encode(protected_header.as_ref());
                 let encrypted_payload_result = EncryptionResult {
-                    nonce: nonce,
-                    tag: tag,
+                    nonce,
+                    tag,
                     encrypted: encrypted_payload,
-                    additional_data: encrypted.part(0)?,
+                    additional_data: encoded_protected_header.as_bytes().to_vec(),
                 };
 
                 let payload = header
@@ -519,7 +524,7 @@ where
     }
 
     /// Convenience method to get a reference to the encrypted payload
-    pub fn encrypted(&self) -> Result<&::Compact, Error> {
+    pub fn encrypted(&self) -> Result<&crate::Compact, Error> {
         match *self {
             Compact::Decrypted { .. } => Err(Error::UnsupportedOperation),
             Compact::Encrypted(ref encoded) => Ok(encoded),
@@ -527,7 +532,7 @@ where
     }
 
     /// Convenience method to get a mutable reference to the encrypted payload
-    pub fn encrypted_mut(&mut self) -> Result<&mut ::Compact, Error> {
+    pub fn encrypted_mut(&mut self) -> Result<&mut crate::Compact, Error> {
         match *self {
             Compact::Decrypted { .. } => Err(Error::UnsupportedOperation),
             Compact::Encrypted(ref mut encoded) => Ok(encoded),
@@ -545,7 +550,9 @@ where
     /// Convenience method to get a mutable reference to the payload from an Decrypted JWE
     pub fn payload_mut(&mut self) -> Result<&mut T, Error> {
         match *self {
-            Compact::Decrypted { ref mut payload, .. } => Ok(payload),
+            Compact::Decrypted {
+                ref mut payload, ..
+            } => Ok(payload),
             Compact::Encrypted(_) => Err(Error::UnsupportedOperation),
         }
     }
@@ -581,7 +588,7 @@ where
     ///
     /// # Panics
     /// Panics if the JWE is not encrypted
-    pub fn unwrap_encrypted(self) -> ::Compact {
+    pub fn unwrap_encrypted(self) -> crate::Compact {
         match self {
             Compact::Decrypted { .. } => panic!("JWE is decrypted"),
             Compact::Encrypted(compact) => compact,
@@ -590,9 +597,9 @@ where
 }
 
 /// Convenience implementation for a Compact that contains a `ClaimsSet`
-impl<P, H> Compact<::ClaimsSet<P>, H>
+impl<P, H> Compact<crate::ClaimsSet<P>, H>
 where
-    ::ClaimsSet<P>: CompactPart,
+    crate::ClaimsSet<P>: CompactPart,
     H: Serialize + DeserializeOwned + Clone,
 {
     /// Validate the temporal claims in the decoded token
@@ -601,8 +608,9 @@ where
     ///
     /// By default, no temporal claims (namely `iat`, `exp`, `nbf`)
     /// are required, and they will pass validation if they are missing.
-    pub fn validate(&self, options: ::ValidationOptions) -> Result<(), Error> {
-        Ok(self.payload()?.registered.validate(options)?)
+    pub fn validate(&self, options: crate::ValidationOptions) -> Result<(), Error> {
+        self.payload()?.registered.validate(options)?;
+        Ok(())
     }
 }
 
@@ -614,22 +622,22 @@ mod tests {
     use serde_test::{assert_tokens, Token};
 
     use super::*;
-    use jwa::{self, random_aes_gcm_nonce, rng};
-    use jws;
-    use test::assert_serde_json;
-    use JWE;
+    use crate::jwa::{self, random_aes_gcm_nonce, rng};
+    use crate::jws;
+    use crate::test::assert_serde_json;
+    use crate::JWE;
 
-    fn cek_oct_key(len: usize) -> jwk::JWK<::Empty> {
+    fn cek_oct_key(len: usize) -> jwk::JWK<Empty> {
         // Construct the encryption key
         let mut key: Vec<u8> = vec![0; len];
         not_err!(rng().fill(&mut key));
         jwk::JWK {
             common: Default::default(),
             additional: Default::default(),
-            algorithm: jwk::AlgorithmParameters::OctectKey {
+            algorithm: jwk::AlgorithmParameters::OctetKey(jwk::OctetKeyParameters {
                 key_type: Default::default(),
                 value: key,
-            },
+            }),
         }
     }
 
@@ -646,7 +654,10 @@ mod tests {
         assert_tokens(
             &test_value,
             &[
-                Token::Struct { name: "Test", len: 1 },
+                Token::Struct {
+                    name: "Test",
+                    len: 1,
+                },
                 Token::Str("test"),
                 Token::Str("DEF"),
                 Token::StructEnd,
@@ -659,7 +670,10 @@ mod tests {
         assert_tokens(
             &test_value,
             &[
-                Token::Struct { name: "Test", len: 1 },
+                Token::Struct {
+                    name: "Test",
+                    len: 1,
+                },
                 Token::Str("test"),
                 Token::Str("xxx"),
                 Token::StructEnd,
@@ -679,7 +693,7 @@ mod tests {
             &Test {
                 test: CompressionAlgorithm::Deflate,
             },
-            Some(&test_json),
+            Some(test_json),
         );
 
         let test_json = r#"{"test": "xxx"}"#;
@@ -687,8 +701,40 @@ mod tests {
             &Test {
                 test: CompressionAlgorithm::Other("xxx".to_string()),
             },
-            Some(&test_json),
+            Some(test_json),
         );
+    }
+
+    #[test]
+    fn jwe_interoperability_check() {
+        // This test vector is created by using python-jwcrypto (https://jwcrypto.readthedocs.io/en/latest/)
+        /*
+          from jwcrypto import jwk, jwe
+          from jwcrypto.common import json_encode
+          key = jwk.JWK.generate(kty='oct', size=256)
+          payload = "Encrypted"
+          jwetoken = jwe.JWE(payload.encode('utf-8'),
+                             json_encode({"alg": "dir",
+                                          "enc": "A256GCM"}))
+          jwetoken.add_recipient(key)
+          jwetoken.serialize()
+          key.export()
+        */
+        let external_token = "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..7-eXscPDD5DI4kTT.SUQuqkzIrp6j.QaNRHGYXtKC2lj11rgKDpw";
+        let key_json = r#"{"k":"YKaiJrr6_-PY8DJelu3rWrxVQQ24tnE9XGIRdZTy9ys","kty":"oct"}"#;
+
+        let key: jwk::JWK<Empty> = not_err!(serde_json::from_str(key_json));
+        let token: Compact<Vec<u8>, Empty> = Compact::new_encrypted(external_token);
+
+        let decrypted_jwe = not_err!(token.decrypt(
+            &key,
+            KeyManagementAlgorithm::DirectSymmetricKey,
+            ContentEncryptionAlgorithm::A256GCM,
+        ));
+
+        let decrypted_payload: &Vec<u8> = not_err!(decrypted_jwe.payload());
+        let decrypted_str = not_err!(std::str::from_utf8(decrypted_payload));
+        assert_eq!(decrypted_str, "Encrypted");
     }
 
     #[test]
@@ -699,7 +745,7 @@ mod tests {
             ..Default::default()
         });
         let test_json = r#"{"alg":"RSA-OAEP","enc":"A256GCM"}"#;
-        assert_serde_json(&test_value, Some(&test_json));
+        assert_serde_json(&test_value, Some(test_json));
 
         let test_value: Header<Empty> = From::from(RegisteredHeader {
             cek_algorithm: KeyManagementAlgorithm::RSA1_5,
@@ -707,7 +753,7 @@ mod tests {
             ..Default::default()
         });
         let test_json = r#"{"alg":"RSA1_5","enc":"A128CBC-HS256"}"#;
-        assert_serde_json(&test_value, Some(&test_json));
+        assert_serde_json(&test_value, Some(test_json));
 
         let test_value: Header<Empty> = From::from(RegisteredHeader {
             cek_algorithm: KeyManagementAlgorithm::A128KW,
@@ -715,7 +761,7 @@ mod tests {
             ..Default::default()
         });
         let test_json = r#"{"alg":"A128KW","enc":"A128CBC-HS256"}"#;
-        assert_serde_json(&test_value, Some(&test_json));
+        assert_serde_json(&test_value, Some(test_json));
     }
 
     #[test]
@@ -737,7 +783,7 @@ mod tests {
             },
         };
         let test_json = r#"{"alg":"RSA-OAEP","enc":"A256GCM","something":"foobar"}"#;
-        assert_serde_json(&test_value, Some(&test_json));
+        assert_serde_json(&test_value, Some(test_json));
     }
 
     #[test]
@@ -767,7 +813,7 @@ mod tests {
         {
             // Check that new header values are added
             let compact = not_err!(encrypted_jwe.encrypted());
-            let header: Header<::Empty> = not_err!(compact.part(0));
+            let header: Header<Empty> = not_err!(compact.part(0));
             assert!(header.cek_algorithm.nonce.is_some());
             assert!(header.cek_algorithm.tag.is_some());
 
@@ -778,7 +824,7 @@ mod tests {
 
         // Serde test
         let json = not_err!(serde_json::to_string(&encrypted_jwe));
-        let deserialized_json: Compact<Vec<u8>, ::Empty> = not_err!(serde_json::from_str(&json));
+        let deserialized_json: Compact<Vec<u8>, Empty> = not_err!(serde_json::from_str(&json));
         assert_eq!(deserialized_json, encrypted_jwe);
 
         // Decrypt
@@ -790,20 +836,20 @@ mod tests {
         assert_eq!(jwe, decrypted_jwe);
 
         let decrypted_payload: &Vec<u8> = not_err!(decrypted_jwe.payload());
-        let decrypted_str = not_err!(str::from_utf8(&*decrypted_payload));
+        let decrypted_str = not_err!(str::from_utf8(decrypted_payload));
         assert_eq!(decrypted_str, payload);
     }
 
     #[test]
     fn jwe_a256gcmkw_a256gcm_jws_round_trip() {
         // Construct the JWS
-        let claims = ::ClaimsSet::<::Empty> {
-            registered: ::RegisteredClaims {
+        let claims = crate::ClaimsSet::<Empty> {
+            registered: crate::RegisteredClaims {
                 issuer: Some(not_err!(FromStr::from_str("https://www.acme.com"))),
                 subject: Some(not_err!(FromStr::from_str("John Doe"))),
-                audience: Some(::SingleOrMultiple::Single(not_err!(FromStr::from_str(
-                    "htts://acme-customer.com"
-                )))),
+                audience: Some(crate::SingleOrMultiple::Single(not_err!(
+                    FromStr::from_str("htts://acme-customer.com")
+                ))),
                 not_before: Some(1234.into()),
                 ..Default::default()
             },
@@ -814,9 +860,10 @@ mod tests {
                 algorithm: jwa::SignatureAlgorithm::HS256,
                 ..Default::default()
             }),
-            claims.clone(),
+            claims,
         );
-        let jws = not_err!(jws.into_encoded(&jws::Secret::Bytes("secret".to_string().into_bytes())));
+        let jws =
+            not_err!(jws.into_encoded(&jws::Secret::Bytes("secret".to_string().into_bytes())));
 
         // Construct the encryption key
         let key = cek_oct_key(256 / 8);
@@ -842,7 +889,7 @@ mod tests {
         {
             // Check that new header values are added
             let compact = not_err!(encrypted_jwe.encrypted());
-            let header: Header<::Empty> = not_err!(compact.part(0));
+            let header: Header<Empty> = not_err!(compact.part(0));
             assert!(header.cek_algorithm.nonce.is_some());
             assert!(header.cek_algorithm.tag.is_some());
 
@@ -853,7 +900,7 @@ mod tests {
 
         // Serde test
         let json = not_err!(serde_json::to_string(&encrypted_jwe));
-        let deserialized_json: JWE<::Empty, ::Empty, ::Empty> = not_err!(serde_json::from_str(&json));
+        let deserialized_json: JWE<Empty, Empty, Empty> = not_err!(serde_json::from_str(&json));
         assert_eq!(deserialized_json, encrypted_jwe);
 
         // Decrypt
@@ -871,13 +918,13 @@ mod tests {
     #[test]
     fn jwe_dir_aes256gcm_jws_round_trip() {
         // Construct the JWS
-        let claims = ::ClaimsSet::<::Empty> {
-            registered: ::RegisteredClaims {
+        let claims = crate::ClaimsSet::<Empty> {
+            registered: crate::RegisteredClaims {
                 issuer: Some(not_err!(FromStr::from_str("https://www.acme.com"))),
                 subject: Some(not_err!(FromStr::from_str("John Doe"))),
-                audience: Some(::SingleOrMultiple::Single(not_err!(FromStr::from_str(
-                    "htts://acme-customer.com"
-                )))),
+                audience: Some(crate::SingleOrMultiple::Single(not_err!(
+                    FromStr::from_str("htts://acme-customer.com")
+                ))),
                 not_before: Some(1234.into()),
                 ..Default::default()
             },
@@ -888,9 +935,10 @@ mod tests {
                 algorithm: jwa::SignatureAlgorithm::HS256,
                 ..Default::default()
             }),
-            claims.clone(),
+            claims,
         );
-        let jws = not_err!(jws.into_encoded(&jws::Secret::Bytes("secret".to_string().into_bytes())));
+        let jws =
+            not_err!(jws.into_encoded(&jws::Secret::Bytes("secret".to_string().into_bytes())));
 
         // Construct the encryption key
         let key = cek_oct_key(256 / 8);
@@ -916,7 +964,7 @@ mod tests {
         {
             let compact = not_err!(encrypted_jwe.encrypted());
             // Check that new header values are empty
-            let header: Header<::Empty> = not_err!(compact.part(0));
+            let header: Header<Empty> = not_err!(compact.part(0));
             assert!(header.cek_algorithm.nonce.is_none());
             assert!(header.cek_algorithm.tag.is_none());
 
@@ -927,7 +975,7 @@ mod tests {
 
         // Serde test
         let json = not_err!(serde_json::to_string(&encrypted_jwe));
-        let deserialized_json: JWE<::Empty, ::Empty, ::Empty> = not_err!(serde_json::from_str(&json));
+        let deserialized_json: JWE<Empty, Empty, Empty> = not_err!(serde_json::from_str(&json));
         assert_eq!(deserialized_json, encrypted_jwe);
 
         // Decrypt
@@ -970,7 +1018,8 @@ mod tests {
                 &key,
                 KeyManagementAlgorithm::A128GCMKW,
                 ContentEncryptionAlgorithm::A256GCM,
-            ).unwrap();
+            )
+            .unwrap();
     }
 
     #[test]
@@ -1001,20 +1050,22 @@ mod tests {
                 &key,
                 KeyManagementAlgorithm::A256GCMKW,
                 ContentEncryptionAlgorithm::A128GCM,
-            ).unwrap();
+            )
+            .unwrap();
     }
 
     #[test]
     #[should_panic(expected = "PartsLengthError")]
     fn decrypt_with_incorrect_length() {
         let key = cek_oct_key(256 / 8);
-        let invalid = Compact::<::Empty, ::Empty>::new_encrypted("INVALID");
+        let invalid = Compact::<Empty, Empty>::new_encrypted("INVALID");
         let _ = invalid
             .into_decrypted(
                 &key,
                 KeyManagementAlgorithm::A256GCMKW,
                 ContentEncryptionAlgorithm::A128GCM,
-            ).unwrap();
+            )
+            .unwrap();
     }
 
     #[test]
@@ -1042,17 +1093,18 @@ mod tests {
 
         // Modify the JWE
         let mut compact = encrypted_jwe.unwrap_encrypted();
-        let mut header: Header<::Empty> = not_err!(compact.part(0));
+        let mut header: Header<Empty> = not_err!(compact.part(0));
         header.cek_algorithm.nonce = Some(vec![0; 96 / 8]);
         compact.parts[0] = not_err!(header.to_base64());
 
-        let encrypted_jwe = Compact::<::Empty, ::Empty>::new_encrypted(&compact.to_string());
+        let encrypted_jwe = Compact::<Empty, Empty>::new_encrypted(&compact.to_string());
         let _ = encrypted_jwe
             .into_decrypted(
                 &key,
                 KeyManagementAlgorithm::A256GCMKW,
                 ContentEncryptionAlgorithm::A256GCM,
-            ).unwrap();
+            )
+            .unwrap();
     }
 
     #[test]
@@ -1080,17 +1132,18 @@ mod tests {
 
         // Modify the JWE
         let mut compact = encrypted_jwe.unwrap_encrypted();
-        let mut header: Header<::Empty> = not_err!(compact.part(0));
+        let mut header: Header<Empty> = not_err!(compact.part(0));
         header.cek_algorithm.tag = Some(vec![0; 96 / 8]);
         compact.parts[0] = not_err!(header.to_base64());
 
-        let encrypted_jwe = Compact::<::Empty, ::Empty>::new_encrypted(&compact.to_string());
+        let encrypted_jwe = Compact::<Empty, Empty>::new_encrypted(&compact.to_string());
         let _ = encrypted_jwe
             .into_decrypted(
                 &key,
                 KeyManagementAlgorithm::A256GCMKW,
                 ContentEncryptionAlgorithm::A256GCM,
-            ).unwrap();
+            )
+            .unwrap();
     }
 
     #[test]
@@ -1120,13 +1173,14 @@ mod tests {
         let mut compact = encrypted_jwe.unwrap_encrypted();
         compact.parts[4] = not_err!(vec![0u8; 1].to_base64());
 
-        let encrypted_jwe = Compact::<::Empty, ::Empty>::new_encrypted(&compact.to_string());
+        let encrypted_jwe = Compact::<Empty, Empty>::new_encrypted(&compact.to_string());
         let _ = encrypted_jwe
             .into_decrypted(
                 &key,
                 KeyManagementAlgorithm::A256GCMKW,
                 ContentEncryptionAlgorithm::A256GCM,
-            ).unwrap();
+            )
+            .unwrap();
     }
 
     /// This test modifies the header so the tag (aad for the AES GCM) included becomes incorrect
@@ -1155,17 +1209,18 @@ mod tests {
 
         // Modify the JWE
         let mut compact = encrypted_jwe.unwrap_encrypted();
-        let mut header: Header<::Empty> = not_err!(compact.part(0));
+        let mut header: Header<Empty> = not_err!(compact.part(0));
         header.registered.media_type = Some("JOSE+JSON".to_string());
         compact.parts[0] = not_err!(header.to_base64());
 
-        let encrypted_jwe = Compact::<::Empty, ::Empty>::new_encrypted(&compact.to_string());
+        let encrypted_jwe = Compact::<Empty, Empty>::new_encrypted(&compact.to_string());
         let _ = encrypted_jwe
             .into_decrypted(
                 &key,
                 KeyManagementAlgorithm::A256GCMKW,
                 ContentEncryptionAlgorithm::A256GCM,
-            ).unwrap();
+            )
+            .unwrap();
     }
 
     /// This test modifies the encrypted cek
@@ -1196,13 +1251,14 @@ mod tests {
         let mut compact = encrypted_jwe.unwrap_encrypted();
         compact.parts[1] = not_err!(vec![0u8; 256 / 8].to_base64());
 
-        let encrypted_jwe = Compact::<::Empty, ::Empty>::new_encrypted(&compact.to_string());
+        let encrypted_jwe = Compact::<Empty, Empty>::new_encrypted(&compact.to_string());
         let _ = encrypted_jwe
             .into_decrypted(
                 &key,
                 KeyManagementAlgorithm::A256GCMKW,
                 ContentEncryptionAlgorithm::A256GCM,
-            ).unwrap();
+            )
+            .unwrap();
     }
 
     /// This test modifies the encrypted payload
@@ -1231,17 +1287,18 @@ mod tests {
 
         // Modify the JWE
         let mut compact = encrypted_jwe.unwrap_encrypted();
-        let mut header: Header<::Empty> = not_err!(compact.part(0));
+        let mut header: Header<Empty> = not_err!(compact.part(0));
         header.registered.media_type = Some("JOSE+JSON".to_string());
         compact.parts[3] = not_err!(vec![0u8; 32].to_base64());
 
-        let encrypted_jwe = Compact::<::Empty, ::Empty>::new_encrypted(&compact.to_string());
+        let encrypted_jwe = Compact::<Empty, Empty>::new_encrypted(&compact.to_string());
         let _ = encrypted_jwe
             .into_decrypted(
                 &key,
                 KeyManagementAlgorithm::A256GCMKW,
                 ContentEncryptionAlgorithm::A256GCM,
-            ).unwrap();
+            )
+            .unwrap();
     }
 
     /// This test modifies the nonce
@@ -1270,16 +1327,17 @@ mod tests {
 
         // Modify the JWE
         let mut compact = encrypted_jwe.unwrap_encrypted();
-        let mut header: Header<::Empty> = not_err!(compact.part(0));
+        let mut header: Header<Empty> = not_err!(compact.part(0));
         header.registered.media_type = Some("JOSE+JSON".to_string());
         compact.parts[2] = not_err!(vec![0u8; 96 / 8].to_base64());
 
-        let encrypted_jwe = Compact::<::Empty, ::Empty>::new_encrypted(&compact.to_string());
+        let encrypted_jwe = Compact::<Empty, Empty>::new_encrypted(&compact.to_string());
         let _ = encrypted_jwe
             .into_decrypted(
                 &key,
                 KeyManagementAlgorithm::A256GCMKW,
                 ContentEncryptionAlgorithm::A256GCM,
-            ).unwrap();
+            )
+            .unwrap();
     }
 }
