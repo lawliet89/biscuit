@@ -123,6 +123,9 @@ where
                 if header.registered.algorithm != algorithm {
                     Err(ValidationError::WrongAlgorithmHeader)?;
                 }
+                if header.registered.critical.is_some() {
+                    Err(Error::UnsupportedOperation)?
+                }
                 let decoded_claims: T = encoded.part(1)?;
 
                 Ok(Self::new_decoded(header, decoded_claims))
@@ -158,6 +161,9 @@ where
                 let payload = &encoded.parts[0..2].join(".");
 
                 let header: Header<H> = encoded.part(0)?;
+                if header.registered.critical.is_some() {
+                    Err(Error::UnsupportedOperation)?
+                }
                 let key_id = header
                     .registered
                     .key_id
@@ -237,6 +243,9 @@ where
                 let payload = &encoded.parts[0..2].join(".");
 
                 let header: Header<H> = encoded.part(0)?;
+                if header.registered.critical.is_some() {
+                    Err(Error::UnsupportedOperation)?
+                }
 
                 let secrets = jwks
                     .keys
@@ -524,6 +533,33 @@ mod tests {
         let biscuit = not_err!(token.into_decoded(&Secret::None, SignatureAlgorithm::None));
         let actual_claims = not_err!(biscuit.payload());
         assert_eq!(expected_claims, *actual_claims);
+    }
+
+    #[test]
+    fn compact_jws_rejects_unsupported_critical_header() {
+        let claims = ClaimsSet::<PrivateClaims> {
+            registered: Default::default(),
+            private: PrivateClaims {
+                department: "Toilet Cleaning".to_string(),
+                company: "ACME".to_string(),
+            },
+        };
+        let jwt = Compact::new_decoded(
+            From::from(RegisteredHeader {
+                algorithm: SignatureAlgorithm::HS256,
+                critical: Some(vec!["urn:example:ext".to_string()]),
+                ..Default::default()
+            }),
+            claims,
+        );
+        let secret = Secret::Bytes("secret".to_string().into_bytes());
+        let token = not_err!(jwt.into_encoded(&secret));
+
+        let result = token.into_decoded(&secret, SignatureAlgorithm::HS256);
+        assert!(matches!(
+            result,
+            Err(crate::errors::Error::UnsupportedOperation)
+        ));
     }
 
     #[test]

@@ -485,6 +485,10 @@ where
                     ))?;
                 }
 
+                if header.registered.critical.is_some() {
+                    Err(Error::UnsupportedOperation)?
+                }
+
                 // TODO: Steps 4-5 not implemented at the moment.
 
                 // Steps 6-13 involve the computation of the cek
@@ -988,6 +992,31 @@ mod tests {
 
         let decrypted_jws = not_err!(decrypted_jwe.payload());
         assert_eq!(jws, *decrypted_jws);
+    }
+
+    #[test]
+    fn jwe_rejects_unsupported_critical_header() {
+        let key = cek_oct_key(256 / 8);
+        let jwe = Compact::<Vec<u8>, Empty>::new_decrypted(
+            From::from(RegisteredHeader {
+                cek_algorithm: KeyManagementAlgorithm::DirectSymmetricKey,
+                enc_algorithm: ContentEncryptionAlgorithm::A256GCM,
+                critical: Some(vec!["urn:example:ext".to_string()]),
+                ..Default::default()
+            }),
+            b"payload".to_vec(),
+        );
+        let options = EncryptionOptions::AES_GCM {
+            nonce: random_aes_gcm_nonce().unwrap(),
+        };
+        let encrypted_jwe = not_err!(jwe.encrypt(&key, &options));
+
+        let result = encrypted_jwe.decrypt(
+            &key,
+            KeyManagementAlgorithm::DirectSymmetricKey,
+            ContentEncryptionAlgorithm::A256GCM,
+        );
+        assert!(matches!(result, Err(Error::UnsupportedOperation)));
     }
 
     #[test]
