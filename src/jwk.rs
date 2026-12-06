@@ -652,8 +652,30 @@ impl<T: Serialize + DeserializeOwned> JWK<T> {
 /// A JSON object that represents a set of JWKs.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct JWKSet<T> {
-    /// Contained JWKs
+    /// Contained JWKs. Keys with an unknown `kty` are ignored when deserializing.
+    #[serde(
+        deserialize_with = "deserialize_known_keys",
+        bound(deserialize = "T: Deserialize<'de>")
+    )]
     pub keys: Vec<JWK<T>>,
+}
+
+fn deserialize_known_keys<'de, D, T>(deserializer: D) -> Result<Vec<JWK<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let keys = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    keys.into_iter()
+        .filter(|key| {
+            // RFC 7517 section 5: skip unknown types before parsing their members.
+            match key.get("kty").and_then(serde_json::Value::as_str) {
+                Some("RSA" | "EC" | "oct" | "OKP") | None => true,
+                Some(_) => false,
+            }
+        })
+        .map(|key| JWK::deserialize(key).map_err(de::Error::custom))
+        .collect()
 }
 
 impl<T> JWKSet<T> {
@@ -675,6 +697,35 @@ mod tests {
     use super::*;
     use crate::jwa;
     use crate::test::assert_serde_json;
+
+    #[test]
+    fn jwk_set_ignores_unknown_key_types() {
+        let json = r#"{"keys":[
+            {"kty":"AKP","alg":"ML-DSA-44","kid":"signer"},
+            {"kty":"oct","k":"c2VjcmV0","kid":"signer"},
+            {"kty":"future","alg":{"unknown":true},"kid":"signer"}
+        ]}"#;
+        let keys: JWKSet<Empty> = serde_json::from_str(json).unwrap();
+        assert_eq!(keys.keys.len(), 1);
+        assert_eq!(keys.find("signer").unwrap().key_type(), KeyType::Octet);
+
+        let keys: JWKSet<Empty> = serde_json::from_str(r#"{"keys":[{"kty":"future"}]}"#).unwrap();
+        assert!(keys.keys.is_empty());
+        assert!(keys.find("signer").is_none());
+    }
+
+    #[test]
+    fn jwk_set_still_rejects_invalid_known_keys_and_structure() {
+        for json in [
+            r#"{"keys":[{"kty":"RSA"}]}"#,
+            r#"{"keys":[{}]}"#,
+            r#"{"keys":{}}"#,
+            r#"{}"#,
+        ] {
+            assert!(serde_json::from_str::<JWKSet<Empty>>(json).is_err());
+        }
+        assert!(serde_json::from_str::<JWK<Empty>>(r#"{"kty":"future"}"#).is_err());
+    }
 
     #[test]
     fn public_key_use_serde_token() {
