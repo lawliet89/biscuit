@@ -13,8 +13,8 @@ use crate::jwa::SignatureAlgorithm;
 use crate::jwk;
 use crate::{CompactJson, Empty};
 
+use aws_lc_rs::signature;
 use num_bigint::BigUint;
-use ring::signature;
 use serde::{self, de::DeserializeOwned, Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -201,11 +201,7 @@ impl Secret {
             SignatureAlgorithm::ES384 => &signature::ECDSA_P384_SHA384_FIXED_SIGNING,
             _ => return Err(Error::UnsupportedOperation),
         };
-        let key_pair = signature::EcdsaKeyPair::from_pkcs8(
-            ring_algorithm,
-            der.as_slice(),
-            &ring::rand::SystemRandom::new(),
-        )?;
+        let key_pair = signature::EcdsaKeyPair::from_pkcs8(ring_algorithm, der.as_slice())?;
         Ok(Secret::EcdsaKeyPair(Arc::new(key_pair)))
     }
 
